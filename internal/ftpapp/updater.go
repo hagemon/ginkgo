@@ -10,9 +10,12 @@ import (
 	"time"
 )
 
+var githubAPIBase = "https://api.github.com"
+
 type githubRelease struct {
 	TagName string `json:"tag_name"`
 	HTMLURL string `json:"html_url"`
+	Draft   bool   `json:"draft"`
 }
 
 func checkGitHubUpdates(ctx context.Context, currentVersion, repo string) UpdateCheckResult {
@@ -27,6 +30,8 @@ func checkGitHubUpdates(ctx context.Context, currentVersion, repo string) Update
 
 	if repo == "" || !strings.Contains(repo, "/") {
 		return UpdateCheckResult{
+			Checked:        true,
+			IsLatest:       true,
 			CurrentVersion: cur,
 			LatestVersion:  cur,
 			HasUpdate:      false,
@@ -37,14 +42,15 @@ func checkGitHubUpdates(ctx context.Context, currentVersion, repo string) Update
 	reqCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 
-	apiURL := fmt.Sprintf("https://api.github.com/repos/%s/releases/latest", repo)
+	apiURL := fmt.Sprintf("%s/repos/%s/releases/latest", strings.TrimRight(githubAPIBase, "/"), repo)
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, apiURL, nil)
 	if err != nil {
 		return UpdateCheckResult{
+			Checked:        true,
 			CurrentVersion: cur,
 			LatestVersion:  cur,
-			HasUpdate:      false,
-			Message:        fmt.Sprintf("当前已是最新版本 (v%s)", cur),
+			Error:          err.Error(),
+			Message:        "检查更新失败：" + err.Error(),
 		}
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
@@ -53,16 +59,20 @@ func checkGitHubUpdates(ctx context.Context, currentVersion, repo string) Update
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return UpdateCheckResult{
+			Checked:        true,
 			CurrentVersion: cur,
 			LatestVersion:  cur,
-			HasUpdate:      false,
+			Error:          err.Error(),
 			Message:        "检查更新失败：" + err.Error(),
 		}
 	}
 	defer resp.Body.Close()
 
+	// 404 means the repository has no published non-draft releases yet.
 	if resp.StatusCode == http.StatusNotFound {
 		return UpdateCheckResult{
+			Checked:        true,
+			IsLatest:       true,
 			CurrentVersion: cur,
 			LatestVersion:  cur,
 			HasUpdate:      false,
@@ -70,29 +80,38 @@ func checkGitHubUpdates(ctx context.Context, currentVersion, repo string) Update
 		}
 	}
 	if resp.StatusCode != http.StatusOK {
+		errMsg := fmt.Sprintf("HTTP %d", resp.StatusCode)
 		return UpdateCheckResult{
+			Checked:        true,
 			CurrentVersion: cur,
 			LatestVersion:  cur,
-			HasUpdate:      false,
-			Message:        fmt.Sprintf("检查更新失败 (HTTP %d)", resp.StatusCode),
+			Error:          errMsg,
+			Message:        fmt.Sprintf("检查更新失败 (%s)", errMsg),
 		}
 	}
 
 	var rel githubRelease
 	if err := json.NewDecoder(resp.Body).Decode(&rel); err != nil {
 		return UpdateCheckResult{
+			Checked:        true,
 			CurrentVersion: cur,
 			LatestVersion:  cur,
-			HasUpdate:      false,
+			Error:          err.Error(),
 			Message:        "解析版本信息失败",
 		}
 	}
 
 	latest := strings.TrimPrefix(strings.TrimSpace(rel.TagName), "v")
 	if latest == "" || compareSemver(latest, cur) <= 0 {
+		shownLatest := latest
+		if shownLatest == "" {
+			shownLatest = cur
+		}
 		return UpdateCheckResult{
+			Checked:        true,
+			IsLatest:       true,
 			CurrentVersion: cur,
-			LatestVersion:  cur,
+			LatestVersion:  shownLatest,
 			HasUpdate:      false,
 			ReleaseURL:     rel.HTMLURL,
 			Message:        fmt.Sprintf("当前已是最新版本 (v%s)", cur),
@@ -100,6 +119,8 @@ func checkGitHubUpdates(ctx context.Context, currentVersion, repo string) Update
 	}
 
 	return UpdateCheckResult{
+		Checked:        true,
+		IsLatest:       false,
 		CurrentVersion: cur,
 		LatestVersion:  latest,
 		HasUpdate:      true,
@@ -108,9 +129,11 @@ func checkGitHubUpdates(ctx context.Context, currentVersion, repo string) Update
 	}
 }
 
+// compareSemver compares two semantic version strings (with optional leading 'v' and prerelease suffix).
+// Returns 1 if a > b, -1 if a < b, and 0 if equal.
 func compareSemver(a, b string) int {
-	pa := parseSemverParts(a)
-	pb := parseSemverParts(b)
+	pa, preA := parseSemverParts(a)
+	pb, preB := parseSemverParts(b)
 	for i := 0; i < 3; i++ {
 		if pa[i] < pb[i] {
 			return -1
@@ -119,12 +142,27 @@ func compareSemver(a, b string) int {
 			return 1
 		}
 	}
-	return 0
+	// Stable release is newer than a prerelease with the same major.minor.patch.
+	if preA == preB {
+		return 0
+	}
+	if preA == "" {
+		return 1
+	}
+	if preB == "" {
+		return -1
+	}
+	return strings.Compare(preA, preB)
 }
 
-func parseSemverParts(v string) [3]int {
+func parseSemverParts(v string) ([3]int, string) {
 	v = strings.TrimPrefix(strings.TrimSpace(v), "v")
-	if idx := strings.IndexAny(v, "-+"); idx >= 0 {
+	if idx := strings.IndexByte(v, '+'); idx >= 0 {
+		v = v[:idx]
+	}
+	pre := ""
+	if idx := strings.IndexByte(v, '-'); idx >= 0 {
+		pre = v[idx+1:]
 		v = v[:idx]
 	}
 	parts := strings.Split(v, ".")
@@ -133,5 +171,5 @@ func parseSemverParts(v string) [3]int {
 		n, _ := strconv.Atoi(parts[i])
 		out[i] = n
 	}
-	return out
+	return out, pre
 }
