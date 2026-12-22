@@ -275,6 +275,9 @@ type appModel struct {
 	settingsError    *ui.Signal[string]
 	updateChecking   *ui.Signal[bool]
 	updateResult     *ui.Signal[ftpapp.UpdateCheckResult]
+	cliStatus        *ui.Signal[ftpapp.CLIStatus]
+	cliBusy          *ui.Signal[bool]
+	cliWSLDistro     *ui.Signal[string]
 
 	// File operations modals (Rename, New Folder, Zip)
 	renameModalOpen *ui.Signal[bool]
@@ -390,6 +393,9 @@ func newAppModel(svc *ftpapp.Service) *appModel {
 			LatestVersion:  appVersion,
 			Message:        "",
 		}),
+		cliStatus:    ui.NewSignalFunc(ftpapp.CLIStatus{}, nil),
+		cliBusy:      ui.NewSignal(false),
+		cliWSLDistro: ui.NewSignal(""),
 
 		renameModalOpen: ui.NewSignal(false),
 		renameName:      ui.NewSignal(""),
@@ -1201,6 +1207,135 @@ func (a *appModel) openSettingsModal() {
 	a.settingsLocalDir.Set(a.defaultLocalDir.Peek())
 	a.settingsError.Set("")
 	a.settingsOpen.Set(true)
+	a.refreshCLIStatus()
+}
+
+func (a *appModel) refreshCLIStatus() {
+	go func() {
+		st := a.svc.GetCLIStatus()
+		a.post(func() {
+			a.cliStatus.Set(st)
+			if cur := a.cliWSLDistro.Peek(); len(st.WSLDistros) > 0 {
+				found := false
+				for _, d := range st.WSLDistros {
+					if d.Name == cur {
+						found = true
+						break
+					}
+				}
+				if !found {
+					a.cliWSLDistro.Set(st.WSLDistros[0].Name)
+				}
+			}
+		})
+	}()
+}
+
+func (a *appModel) togglePrimaryCLI() {
+	if a.cliBusy.Peek() {
+		return
+	}
+	installed := a.cliStatus.Peek().PrimaryInstalled
+	a.cliBusy.Set(true)
+	a.settingsError.Set("")
+	go func() {
+		var err error
+		if installed {
+			err = a.svc.UninstallCLI()
+		} else {
+			_, err = a.svc.InstallCLI()
+		}
+		st := a.svc.GetCLIStatus()
+		a.post(func() {
+			a.cliBusy.Set(false)
+			a.cliStatus.Set(st)
+			if err != nil {
+				a.settingsError.Set(err.Error())
+				return
+			}
+			if installed {
+				a.toast(a.trPeek("toast.cliUninstalled"))
+			} else {
+				a.toast(a.trPeek("toast.cliInstalled"))
+			}
+		})
+	}()
+}
+
+func (a *appModel) toggleWSLCLI(distro string) {
+	if a.cliBusy.Peek() || distro == "" {
+		return
+	}
+	var installed bool
+	for _, d := range a.cliStatus.Peek().WSLDistros {
+		if d.Name == distro {
+			installed = d.Installed
+			break
+		}
+	}
+	a.cliBusy.Set(true)
+	a.settingsError.Set("")
+	go func() {
+		var err error
+		if installed {
+			err = a.svc.UninstallWSLCLI(distro)
+		} else {
+			_, err = a.svc.InstallWSLCLI(distro)
+		}
+		st := a.svc.GetCLIStatus()
+		a.post(func() {
+			a.cliBusy.Set(false)
+			a.cliStatus.Set(st)
+			if err != nil {
+				a.settingsError.Set(err.Error())
+				return
+			}
+			if installed {
+				a.toast(a.trPeek("toast.cliUninstalled"))
+			} else {
+				a.toast(a.trPeek("toast.cliInstalled"))
+			}
+		})
+	}()
+}
+
+func (a *appModel) applyCLIOpenTarget(target ftpapp.CLIOpenTarget) {
+	a.post(func() {
+		if target.LocalPath != "" {
+			a.loadLocal(target.LocalPath)
+		}
+		if target.MachineID != "" {
+			for _, m := range a.machines.Peek() {
+				if m.ID != target.MachineID {
+					continue
+				}
+				var folder ftpapp.PresetFolder
+				found := false
+				for _, f := range m.Folders {
+					if f.ID == target.FolderID {
+						folder = f
+						found = true
+						break
+					}
+				}
+				if !found && len(m.Folders) > 0 {
+					folder = m.Folders[0]
+					found = true
+				}
+				if found {
+					a.selectFolder(m, folder)
+				}
+				break
+			}
+		}
+		a.mu.Lock()
+		win := a.win
+		a.mu.Unlock()
+		if win != nil {
+			win.Show()
+			win.Focus()
+		}
+	})
 }
 
 func (a *appModel) checkUpdates() {

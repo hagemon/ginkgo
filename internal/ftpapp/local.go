@@ -10,6 +10,9 @@ import (
 
 func normalizeLocalPath(raw string) (string, error) {
 	p := strings.TrimSpace(raw)
+	if strings.HasPrefix(p, `\\`) {
+		return filepath.Clean(p), nil
+	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		home = ""

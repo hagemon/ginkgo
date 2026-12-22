@@ -438,6 +438,7 @@ func (a *appModel) settingsModalView() {
 				ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
 					a.settingsNavItem("general", "settings.general", icSettings)
 					a.settingsNavItem("appearance", "settings.appearance", icPalette)
+					a.settingsNavItem("cli", "settings.cli", icTerminal)
 				})
 			})
 
@@ -454,10 +455,14 @@ func (a *appModel) settingsModalView() {
 					s.BorderColor(colDivider),
 				).Children(func() {
 					ui.Text(func() string {
-						if a.settingsTab.Get() == "appearance" {
+						switch a.settingsTab.Get() {
+						case "appearance":
 							return a.tr("settings.appearance")
+						case "cli":
+							return a.tr("settings.cli")
+						default:
+							return a.tr("settings.general")
 						}
-						return a.tr("settings.general")
 					}).Style(s.FontSize(14), s.FontWeight(s.Semibold), s.TextColor(colText))
 					ui.Spacer()
 					iconButton(icClose, 15, a.trFn("common.close"), stIconBtnSm, func() { a.settingsOpen.Set(false) })
@@ -467,9 +472,16 @@ func (a *appModel) settingsModalView() {
 				ui.ScrollView().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
 					ui.Column().Style(s.Width(s.Fill), s.Padding(16, 20), s.Gap(12)).Children(func() {
 						ui.Show(
+							func() bool { return a.settingsTab.Get() == "general" },
+							func() { a.settingsGeneralPage() },
+						)
+						ui.Show(
 							func() bool { return a.settingsTab.Get() == "appearance" },
 							func() { a.settingsAppearancePage() },
-							func() { a.settingsGeneralPage() },
+						)
+						ui.Show(
+							func() bool { return a.settingsTab.Get() == "cli" },
+							func() { a.settingsCLIPage() },
 						)
 						errorBanner(a.settingsError)
 					})
@@ -719,6 +731,219 @@ func (a *appModel) settingsAppearancePage() {
 			a.iconOptionCard("default", "settings.iconDefault", getLogoPreviewDefault())
 			a.iconOptionCard("dotmatrix", "settings.iconDotMatrix", getLogoPreviewDotMatrix())
 		})
+	})
+}
+
+func (a *appModel) settingsCLIPage() {
+	// Install card: macOS/Linux shows single `gink` row; Windows separates PowerShell/CMD & WSL.
+	ui.Column().Style(
+		s.Width(s.Fill),
+		s.Padding(12, 14),
+		s.Radius(10),
+		s.Background(colPaneSubtle),
+		s.BorderWidth(1),
+		s.BorderColor(colDivider),
+		s.Gap(10),
+	).Children(func() {
+		// Primary host CLI row (gink on macOS/Linux, PowerShell / CMD on Windows).
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(10)).Children(func() {
+			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+				ui.Text(func() string {
+					if a.cliStatus.Get().OS == "windows" {
+						return a.tr("cli.winShell")
+					}
+					return "gink"
+				}).Style(s.FontSize(12.5), s.FontWeight(s.Medium), s.TextColor(colText), s.SingleLine(true))
+				ui.Text(func() string {
+					st := a.cliStatus.Get()
+					if st.PrimaryInstalled && st.PrimaryPath != "" {
+						return st.PrimaryPath
+					}
+					return a.tr("cli.notInstalled")
+				}).TruncateStart().Style(s.FontSize(11), s.Font(colMonoFont), s.TextColor(colTextFaint), s.SingleLine(true))
+			})
+			ui.ButtonBase().Style(
+				s.Height(28),
+				s.Padding(0, 12),
+				s.Radius(7),
+				s.Align(s.Center),
+				s.Justify(s.Center),
+				s.FontSize(12),
+				s.FontWeight(s.Medium),
+				s.Cursor(s.CursorPointer),
+				s.Shrink(0),
+				s.Dynamic(func() s.Attr {
+					if a.cliStatus.Get().PrimaryInstalled {
+						return s.Of(
+							s.Background(colControlBG),
+							s.BorderWidth(1),
+							s.BorderColor(colControlBorder),
+							s.TextColor(colText),
+							s.Hover(s.Background(colControlHover)),
+						)
+					}
+					return s.Of(
+						s.Background(colAccent),
+						s.TextColor(colWhite),
+						s.Hover(s.Opacity(0.9)),
+					)
+				}),
+			).
+				Disabled(a.cliBusy).
+				Label(func() string {
+					if a.cliStatus.Get().PrimaryInstalled {
+						return a.tr("cli.uninstall")
+					}
+					return a.tr("cli.install")
+				}).
+				OnClick(a.togglePrimaryCLI).
+				Children(func() {
+					ui.Text(func() string {
+						if a.cliStatus.Get().PrimaryInstalled {
+							return a.tr("cli.uninstall")
+						}
+						return a.tr("cli.install")
+					})
+				})
+		})
+
+		// Windows-only WSL install row.
+		ui.Show(func() bool { return a.cliStatus.Get().OS == "windows" }, func() {
+			ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(colDivider))
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+					ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
+						ui.Text(a.trFn("cli.wsl")).Style(s.FontSize(12.5), s.FontWeight(s.Medium), s.TextColor(colText))
+						ui.Show(func() bool { return len(a.cliStatus.Get().WSLDistros) > 0 }, func() {
+							distroMenuOpen := ui.NewSignal(false)
+							ui.ButtonBase().Style(
+								s.Height(22),
+								s.Padding(0, 6),
+								s.Radius(11),
+								s.Gap(3),
+								s.Align(s.Center),
+								s.Cursor(s.CursorPointer),
+								s.Background(colChipBG),
+								s.Hover(s.Background(colRowHover)),
+							).
+								Label("WSL").
+								PopoverMenuButton(func(m *ui.Menu) {
+									cur := a.cliWSLDistro.Peek()
+									for _, d := range a.cliStatus.Peek().WSLDistros {
+										name := d.Name
+										m.Item(name).Checked(cur == name).OnClick(func() {
+											a.cliWSLDistro.Set(name)
+										})
+									}
+								}, ui.PopoverMenuButtonOptions{
+									Placement: ui.Placement{Align: s.Start, Offset: 4},
+									Open:      distroMenuOpen,
+								}).
+								Children(func() {
+									ui.Text(a.cliWSLDistro).Style(s.FontSize(11), s.Font(colMonoFont), s.TextColor(colTextMuted))
+									ui.Icon(icChevronsUpDown).Style(s.Size(11, 11), s.TextColor(colTextFaint))
+								})
+						})
+					})
+					ui.Text(func() string {
+						st := a.cliStatus.Get()
+						if !st.WSLAvailable {
+							return a.tr("cli.noWSL")
+						}
+						cur := a.cliWSLDistro.Get()
+						for _, d := range st.WSLDistros {
+							if d.Name == cur {
+								if d.Installed {
+									return d.Path
+								}
+								return a.tr("cli.notInstalled")
+							}
+						}
+						return a.tr("cli.notInstalled")
+					}).TruncateStart().Style(s.FontSize(11), s.Font(colMonoFont), s.TextColor(colTextFaint), s.SingleLine(true))
+				})
+
+				ui.Show(func() bool { return a.cliStatus.Get().WSLAvailable }, func() {
+					wslInstalled := ui.NewMemo(func() bool {
+						cur := a.cliWSLDistro.Get()
+						for _, d := range a.cliStatus.Get().WSLDistros {
+							if d.Name == cur {
+								return d.Installed
+							}
+						}
+						return false
+					})
+					ui.ButtonBase().Style(
+						s.Height(28),
+						s.Padding(0, 12),
+						s.Radius(7),
+						s.Align(s.Center),
+						s.Justify(s.Center),
+						s.FontSize(12),
+						s.FontWeight(s.Medium),
+						s.Cursor(s.CursorPointer),
+						s.Shrink(0),
+						s.Dynamic(func() s.Attr {
+							if wslInstalled.Get() {
+								return s.Of(
+									s.Background(colControlBG),
+									s.BorderWidth(1),
+									s.BorderColor(colControlBorder),
+									s.TextColor(colText),
+									s.Hover(s.Background(colControlHover)),
+								)
+							}
+							return s.Of(
+								s.Background(colAccent),
+								s.TextColor(colWhite),
+								s.Hover(s.Opacity(0.9)),
+							)
+						}),
+					).
+						Disabled(a.cliBusy).
+						Label(a.trFn("cli.wsl")).
+						OnClick(func() { a.toggleWSLCLI(a.cliWSLDistro.Peek()) }).
+						Children(func() {
+							ui.Text(func() string {
+								if wslInstalled.Get() {
+									return a.tr("cli.uninstall")
+								}
+								return a.tr("cli.install")
+							})
+						})
+				})
+			})
+		})
+	})
+
+	// Compact command reference card.
+	ui.Column().Style(
+		s.Width(s.Fill),
+		s.Padding(12, 14),
+		s.Radius(10),
+		s.Background(colPaneSubtle),
+		s.BorderWidth(1),
+		s.BorderColor(colDivider),
+		s.Gap(6),
+	).Children(func() {
+		ui.Text(a.trFn("cli.usage")).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(colTextMuted))
+		a.cliUsageRow("gink .", "cli.usageLocal")
+		a.cliUsageRow("gink . mini", "cli.usageMachine")
+		a.cliUsageRow("gink . mini:~", "cli.usageFolder")
+	})
+}
+
+func (a *appModel) cliUsageRow(cmd, descKey string) {
+	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(10)).Children(func() {
+		ui.Text(cmd).Style(
+			s.Width(132),
+			s.Shrink(0),
+			s.Font(colMonoFont),
+			s.FontSize(11.5),
+			s.TextColor(colText),
+			s.SingleLine(true),
+		)
+		ui.Text(a.trFn(descKey)).Style(s.FontSize(11.5), s.TextColor(colTextMuted), s.SingleLine(true))
 	})
 }
 
