@@ -44,10 +44,13 @@ type AppConfig struct {
 
 // UpdateCheckResult describes the outcome of checking GitHub Releases.
 type UpdateCheckResult struct {
+	Checked        bool   `json:"checked"`
+	IsLatest       bool   `json:"isLatest"`
 	CurrentVersion string `json:"currentVersion"`
 	LatestVersion  string `json:"latestVersion"`
 	HasUpdate      bool   `json:"hasUpdate"`
 	ReleaseURL     string `json:"releaseUrl,omitempty"`
+	Error          string `json:"error,omitempty"`
 	Message        string `json:"message"`
 }
 

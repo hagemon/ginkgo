@@ -141,6 +141,7 @@ var translations = map[string]map[string]string{
 		"settings.checking":        "检查中...",
 		"settings.downloadUpdate":  "前往下载",
 		"settings.latest":          "当前已是最新版本 (v%s)",
+		"settings.updateFail":      "检查更新失败: %s",
 
 		// Rename / Mkdir / Confirm modals
 		"rename.title":       "重命名",
@@ -327,6 +328,7 @@ var translations = map[string]map[string]string{
 		"settings.checking":        "檢查中...",
 		"settings.downloadUpdate":  "前往下載",
 		"settings.latest":          "目前已是最新版本 (v%s)",
+		"settings.updateFail":      "檢查更新失敗: %s",
 
 		// Rename / Mkdir / Confirm modals
 		"rename.title":            "重新命名",
@@ -513,6 +515,7 @@ var translations = map[string]map[string]string{
 		"settings.checking":        "Checking...",
 		"settings.downloadUpdate":  "Download",
 		"settings.latest":          "You are up to date (v%s)",
+		"settings.updateFail":      "Update check failed: %s",
 
 		// Rename / Mkdir / Confirm modals
 		"rename.title":            "Rename",

@@ -19,8 +19,6 @@ import (
 	"ginkgo/internal/ftpapp"
 )
 
-const appVersion = "0.1.0"
-
 type paneSide string
 
 const (
@@ -1213,10 +1211,13 @@ func (a *appModel) checkUpdates() {
 		a.post(func() {
 			a.updateChecking.Set(false)
 			a.updateResult.Set(res)
-			if !res.HasUpdate && strings.Contains(res.Message, "最新") {
+			switch {
+			case res.Error != "":
+				a.toast(a.trfPeek("settings.updateFail", res.Error))
+			case res.HasUpdate:
+				a.toast(a.trfPeek("settings.newVersion", appVersion, res.LatestVersion))
+			default:
 				a.toast(a.trfPeek("settings.latest", appVersion))
-			} else {
-				a.toast(res.Message)
 			}
 		})
 	}()
