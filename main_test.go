@@ -175,8 +175,8 @@ func TestNativeUIWorkflows(t *testing.T) {
 		t.Fatal("expected settings modal to open")
 	}
 	// General tab is active by default and shows version row.
-	if _, ok := tt.Find("当前版本 v0.1.0"); !ok {
-		t.Fatal("expected single-row current version label in General settings tab")
+	if _, ok := tt.Find("当前版本 v" + appVersion); !ok {
+		t.Fatalf("expected single-row current version label v%s in General settings tab", appVersion)
 	}
 	// Switch to Appearance tab in settings sidebar.
 	if err := tt.Click("外观"); err != nil {

@@ -29,8 +29,9 @@ Ginkgo is written in pure Go with native GPU rendering via MyGo—no Electron, n
 - **Saved Servers & Preset Folders**: Group frequently used FTP, FTPS, and SFTP machines in a collapsible sidebar with preset directories under each host.
 - **Multi-Session Connections**: Connect to multiple remote directories at the same time and switch between them without dropping active sessions.
 - **Dual-Pane Browser**: Local files on the left, remote directory on the right, with path autocomplete, hidden-file toggle, and nearest-folder fallback when entering paths.
-- **File Operations**: Drag-and-drop upload and download with overwrite prompts, copy local files to clipboard, rename, create folders, delete with confirmation, and compress selected files or folders into a `.zip` archive in place (local or remote).
-- **Transfer Queue**: Collapsible bottom panel showing real-time speed, per-file progress, and cancel/clear controls.
+- **File Operations & Preview**: Drag-and-drop upload and download with overwrite prompts, copy local files to clipboard, rename, create folders, delete with confirmation, in-place ZIP archiving (local or remote), and double-click remote file preview (<= 10 MB, native macOS Quick Look / OS default app, reused on download).
+- **CLI (`gink`)**: Installable from Settings (including PowerShell/CMD and WSL on Windows)—open any local/WSL directory (`gink .`) or jump directly to a saved server/folder (`gink . mini`, `gink . mini:~`).
+- **Transfer Queue & Updates**: Collapsible bottom panel showing real-time speed and progress, plus in-app update check with one-click update & restart.
 - **Customizable**: System / Light / Dark themes, Simplified Chinese / Traditional Chinese / English UI, and a switchable Dot Matrix app icon.
 
 ## Shortcuts
