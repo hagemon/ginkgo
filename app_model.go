@@ -300,7 +300,9 @@ type appModel struct {
 	zipError     *ui.Signal[string]
 	zipRunning   *ui.Signal[bool]
 
-	copyFilesFn func(paths ...string) error
+	copyFilesFn   func(paths ...string) error
+	openPreviewFn func(localPath string) error
+	previewBusy   map[string]bool
 
 	// Unified confirmation modal (used for all delete actions & file overwrite prompts)
 	confirmOpen     *ui.Signal[bool]
@@ -409,7 +411,9 @@ func newAppModel(svc *ftpapp.Service) *appModel {
 		zipName:      ui.NewSignal(""),
 		zipError:     ui.NewSignal(""),
 		zipRunning:   ui.NewSignal(false),
-		copyFilesFn:  mygo.Clipboard.WriteFiles,
+		copyFilesFn:   mygo.Clipboard.WriteFiles,
+		openPreviewFn: openPreviewFile,
+		previewBusy:   map[string]bool{},
 
 		confirmOpen:     ui.NewSignal(false),
 		confirmTitle:    ui.NewSignal(""),
@@ -559,6 +563,56 @@ func (a *appModel) openLocalFile(filePath string) {
 	go func() {
 		if err := mygo.Shell.OpenPath(filePath); err != nil {
 			a.post(func() { a.toast(err.Error()) })
+		}
+	}()
+}
+
+func (a *appModel) previewRemoteFile(entry ftpapp.FileEntry) {
+	if entry.IsDir || entry.Path == "" {
+		return
+	}
+	if entry.Size > ftpapp.MaxPreviewFileSize {
+		a.toast(a.trPeek("toast.previewTooLarge"))
+		return
+	}
+	sessionID := a.activeSessionID.Peek()
+	if sessionID == "" || !a.remoteConnectedPeek() {
+		a.toast(a.trPeek("toast.connectFirst"))
+		return
+	}
+
+	busyKey := sessionID + "|" + entry.Path
+	a.mu.Lock()
+	if a.previewBusy[busyKey] {
+		a.mu.Unlock()
+		return
+	}
+	a.previewBusy[busyKey] = true
+	openFn := a.openPreviewFn
+	a.mu.Unlock()
+	if openFn == nil {
+		openFn = openPreviewFile
+	}
+
+	go func() {
+		defer func() {
+			a.mu.Lock()
+			delete(a.previewBusy, busyKey)
+			a.mu.Unlock()
+		}()
+		cachedPath, err := a.svc.FetchRemoteForPreview(context.Background(), sessionID, entry)
+		if err != nil {
+			a.post(func() {
+				if err == ftpapp.ErrPreviewTooLarge {
+					a.toast(a.trPeek("toast.previewTooLarge"))
+				} else {
+					a.toast(a.trfPeek("toast.previewFail", err.Error()))
+				}
+			})
+			return
+		}
+		if err := openFn(cachedPath); err != nil {
+			a.post(func() { a.toast(a.trfPeek("toast.previewFail", err.Error())) })
 		}
 	}()
 }

@@ -46,6 +46,7 @@ var translations = map[string]map[string]string{
 		"pane.dropDownload":   "释放以下载",
 
 		// File context menu
+		"menu.preview":    "预览",
 		"menu.copy":       "复制",
 		"menu.rename":     "重命名",
 		"menu.newFolder":  "新建文件夹",
@@ -198,6 +199,8 @@ var translations = map[string]map[string]string{
 		"toast.copied":              "已复制文件",
 		"toast.copiedMany":          "已复制 %d 个项目",
 		"toast.zipped":              "已生成压缩包「%s」",
+		"toast.previewTooLarge":     "文件大于 10 MB，暂不支持直接预览",
+		"toast.previewFail":         "预览失败: %s",
 		"toast.connectFirst":        "请先连接远端机器",
 		"toast.connectFail":         "连接「%s」失败: %s",
 		"toast.deleteFail":          "删除失败: %s",
@@ -246,6 +249,7 @@ var translations = map[string]map[string]string{
 		"pane.dropDownload":    "放開以下載",
 
 		// File context menu
+		"menu.preview":   "預覽",
 		"menu.copy":      "複製",
 		"menu.rename":    "重新命名",
 		"menu.newFolder": "新增資料夾",
@@ -398,6 +402,8 @@ var translations = map[string]map[string]string{
 		"toast.copied":              "已複製檔案",
 		"toast.copiedMany":          "已複製 %d 個項目",
 		"toast.zipped":              "已建立壓縮檔「%s」",
+		"toast.previewTooLarge":     "檔案大於 10 MB，暫不支援直接預覽",
+		"toast.previewFail":         "預覽失敗: %s",
 		"toast.connectFirst":        "請先連線遠端機器",
 		"toast.connectFail":         "連線「%s」失敗: %s",
 		"toast.deleteFail":          "刪除失敗: %s",
@@ -446,6 +452,7 @@ var translations = map[string]map[string]string{
 		"pane.dropDownload":    "Drop to download",
 
 		// File context menu
+		"menu.preview":   "Preview",
 		"menu.copy":      "Copy",
 		"menu.rename":    "Rename",
 		"menu.newFolder": "New Folder",
@@ -598,6 +605,8 @@ var translations = map[string]map[string]string{
 		"toast.copied":              "Copied to clipboard",
 		"toast.copiedMany":          "Copied %d items",
 		"toast.zipped":              "Created \"%s\"",
+		"toast.previewTooLarge":     "File exceeds 10 MB limit for preview",
+		"toast.previewFail":         "Preview failed: %s",
 		"toast.connectFirst":        "Connect to a remote machine first",
 		"toast.connectFail":         "Failed to connect \"%s\": %s",
 		"toast.deleteFail":          "Delete failed: %s",
