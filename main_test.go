@@ -178,6 +178,28 @@ func TestNativeUIWorkflows(t *testing.T) {
 	if _, ok := tt.Find("当前版本 v" + appVersion); !ok {
 		t.Fatalf("expected single-row current version label v%s in General settings tab", appVersion)
 	}
+	// When an update is detected, the row switches to "检测到新版本 vX" + "立即更新", and dismissing restores it.
+	app.updateResult.Set(ftpapp.UpdateCheckResult{
+		Checked:        true,
+		HasUpdate:      true,
+		CurrentVersion: appVersion,
+		LatestVersion:  "0.9.0",
+		DownloadURL:    "https://example.com/ginkgo.dmg",
+	})
+	tt.Frame()
+	if _, ok := tt.Find("检测到新版本 v0.9.0"); !ok {
+		t.Fatal("expected '检测到新版本 v0.9.0' when update is available")
+	}
+	if _, ok := tt.Find("立即更新"); !ok {
+		t.Fatal("expected '立即更新' button when update is available")
+	}
+	if err := tt.Click("暂不更新"); err != nil {
+		t.Fatalf("failed to dismiss update prompt: %v", err)
+	}
+	tt.Frame()
+	if _, ok := tt.Find("当前版本 v" + appVersion); !ok {
+		t.Fatal("expected version row to revert after dismissing update")
+	}
 	// Switch to Appearance tab in settings sidebar.
 	if err := tt.Click("外观"); err != nil {
 		t.Fatalf("failed to click Appearance tab: %v", err)

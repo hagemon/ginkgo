@@ -1404,12 +1404,23 @@ func (a *appModel) checkUpdates() {
 			case res.Error != "":
 				a.toast(a.trfPeek("settings.updateFail", res.Error))
 			case res.HasUpdate:
-				a.toast(a.trfPeek("settings.newVersion", appVersion, res.LatestVersion))
+				a.toast(a.trfPeek("settings.newVersion", res.LatestVersion))
 			default:
 				a.toast(a.trfPeek("settings.latest", appVersion))
 			}
 		})
 	}()
+}
+
+func (a *appModel) dismissUpdatePrompt() {
+	if a.updateInstalling.Peek() {
+		return
+	}
+	a.settingsError.Set("")
+	a.updateResult.Set(ftpapp.UpdateCheckResult{
+		CurrentVersion: appVersion,
+		LatestVersion:  appVersion,
+	})
 }
 
 func (a *appModel) installUpdateAndRestart() {

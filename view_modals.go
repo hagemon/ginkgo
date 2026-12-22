@@ -567,7 +567,9 @@ func (a *appModel) settingsGeneralPage() {
 		})
 	})
 
-	// Single-row Software Update (left: current version, right: check update button).
+	// Single-row Software Update:
+	// - Idle:   "当前版本 vX.Y.Z"          [检查更新]
+	// - Update: "检测到新版本 vA.B.C"      [立即更新] [×]
 	ui.Row().Style(
 		s.Width(s.Fill),
 		s.Padding(12, 14),
@@ -581,53 +583,57 @@ func (a *appModel) settingsGeneralPage() {
 		ui.Text(func() string {
 			r := a.updateResult.Get()
 			if r.HasUpdate {
-				return a.trf("settings.newVersion", appVersion, r.LatestVersion)
+				return a.trf("settings.newVersion", r.LatestVersion)
 			}
 			return a.trf("settings.currentVersion", appVersion)
 		}).Style(s.FontSize(12.5), s.FontWeight(s.Medium), s.TextColor(colText), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
 
-		ui.Show(func() bool {
-			r := a.updateResult.Get()
-			return r.HasUpdate && (r.DownloadURL != "" || r.ReleaseURL != "")
-		}, func() {
-			ui.ButtonBase().Style(stPrimaryBtn, s.Height(28), s.Padding(0, 10), s.FontSize(12), s.Shrink(0)).
-				Disabled(a.updateInstalling).
-				Label(a.trFn("settings.updateRestart")).
-				OnClick(a.installUpdateAndRestart).
-				Children(func() {
-					ui.Show(a.updateInstalling, func() {
-						pixelSpinner(3.5)
-					})
-					ui.Text(func() string {
-						if a.updateInstalling.Get() {
-							if pct := a.updateProgress.Get(); pct > 0 {
-								return a.trf("settings.updatingPct", pct)
-							}
-							return a.tr("settings.updating")
-						}
-						if a.updateResult.Get().DownloadURL != "" {
-							return a.tr("settings.updateRestart")
-						}
-						return a.tr("settings.downloadUpdate")
-					})
-				})
-		})
+		ui.Show(
+			func() bool { return a.updateResult.Get().HasUpdate },
+			func() {
+				ui.Row().Style(s.Align(s.Center), s.Gap(6), s.Shrink(0)).Children(func() {
+					ui.ButtonBase().Style(stPrimaryBtn, s.Height(28), s.Padding(0, 12), s.FontSize(12), s.Shrink(0)).
+						Disabled(a.updateInstalling).
+						Label(a.trFn("settings.updateNow")).
+						OnClick(a.installUpdateAndRestart).
+						Children(func() {
+							ui.Show(a.updateInstalling, func() {
+								pixelSpinner(3.5)
+							})
+							ui.Text(func() string {
+								if a.updateInstalling.Get() {
+									if pct := a.updateProgress.Get(); pct > 0 {
+										return a.trf("settings.updatingPct", pct)
+									}
+									return a.tr("settings.updating")
+								}
+								return a.tr("settings.updateNow")
+							})
+						})
 
-		ui.ButtonBase().Style(stSecondaryBtn, s.Height(28), s.Padding(0, 11), s.FontSize(12), s.Shrink(0)).
-			Disabled(func() bool { return a.updateChecking.Get() || a.updateInstalling.Get() }).
-			Label(a.trFn("settings.checkUpdate")).
-			OnClick(a.checkUpdates).
-			Children(func() {
-				ui.Show(a.updateChecking, func() {
-					pixelSpinner(3.5)
+					ui.Show(func() bool { return !a.updateInstalling.Get() }, func() {
+						iconButton(icClose, 13, a.trFn("settings.dismissUpdate"), stIconBtnSm, a.dismissUpdatePrompt)
+					})
 				})
-				ui.Text(func() string {
-					if a.updateChecking.Get() {
-						return a.tr("settings.checking")
-					}
-					return a.tr("settings.checkUpdate")
-				})
-			})
+			},
+			func() {
+				ui.ButtonBase().Style(stSecondaryBtn, s.Height(28), s.Padding(0, 11), s.FontSize(12), s.Shrink(0)).
+					Disabled(a.updateChecking).
+					Label(a.trFn("settings.checkUpdate")).
+					OnClick(a.checkUpdates).
+					Children(func() {
+						ui.Show(a.updateChecking, func() {
+							pixelSpinner(3.5)
+						})
+						ui.Text(func() string {
+							if a.updateChecking.Get() {
+								return a.tr("settings.checking")
+							}
+							return a.tr("settings.checkUpdate")
+						})
+					})
+			},
+		)
 	})
 }
 
