@@ -81,16 +81,17 @@ func openPreviewFile(localPath, titlePrefix string) error {
 	}
 
 	const (
-		winW                   = 860.0
-		winH                   = 620.0
-		styleTitledClosableRes = 1 | 2 | 4 | 8 // Titled | Closable | Miniaturizable | Resizable
-		backingBuffered        = 2
-		tabbingDisallowed      = 2
-		qlViewStyleNormal      = 0
+		winW                     = 860.0
+		winH                     = 620.0
+		styleTitledClosableRes   = 1 | 2 | 4 | 8 // Titled | Closable | Miniaturizable | Resizable
+		backingBuffered          = 2
+		tabbingDisallowed        = 2
+		qlViewStyleNormal        = 0
+		nsViewWidthHeightSizable = 2 | 16 // NSViewWidthSizable | NSViewHeightSizable
 	)
 
-	if qlWindow == 0 || qlView == 0 {
-		rect := qlRect{Size: qlSize{W: winW, H: winH}}
+	rect := qlRect{Size: qlSize{W: winW, H: winH}}
+	if qlWindow == 0 {
 		rawWin := objc.ID(objc.GetClass("NSWindow")).Send(objc.RegisterName("alloc"))
 		qlWindow = qlInitWindow(rawWin, objc.RegisterName("initWithContentRect:styleMask:backing:defer:"), rect, styleTitledClosableRes, backingBuffered, false)
 		if qlWindow == 0 {
@@ -98,16 +99,35 @@ func openPreviewFile(localPath, titlePrefix string) error {
 		}
 		qlWindow.Send(objc.RegisterName("setReleasedWhenClosed:"), uintptr(0))
 		qlWindow.Send(objc.RegisterName("setTabbingMode:"), uintptr(tabbingDisallowed))
-
-		rawView := objc.ID(objc.GetClass("QLPreviewView")).Send(objc.RegisterName("alloc"))
-		qlView = qlInitViewStyle(rawView, objc.RegisterName("initWithFrame:style:"), rect, qlViewStyleNormal)
-		if qlView == 0 {
-			return mygo.Shell.OpenPath(localPath)
-		}
-		qlView.Send(objc.RegisterName("setAutostarts:"), uintptr(1))
-		qlWindow.Send(objc.RegisterName("setContentView:"), qlView)
 		qlWindow.Send(objc.RegisterName("center"))
 	}
+
+	// Always tear down the previous QLPreviewView and create a fresh one:
+	// QLPreviewView invalidates its QuickLook session on window close and can crash
+	// when switching across different generator plugins (e.g. Word <-> Markdown).
+	oldView := qlView
+	qlView = 0
+	if oldView != 0 {
+		oldView.Send(objc.RegisterName("close"))
+	}
+
+	rawView := objc.ID(objc.GetClass("QLPreviewView")).Send(objc.RegisterName("alloc"))
+	newView := qlInitViewStyle(rawView, objc.RegisterName("initWithFrame:style:"), rect, qlViewStyleNormal)
+	if newView == 0 {
+		if oldView != 0 {
+			oldView.Send(objc.RegisterName("autorelease"))
+		}
+		return mygo.Shell.OpenPath(localPath)
+	}
+	newView.Send(objc.RegisterName("setShouldCloseWithWindow:"), uintptr(0))
+	newView.Send(objc.RegisterName("setAutoresizingMask:"), uintptr(nsViewWidthHeightSizable))
+	newView.Send(objc.RegisterName("setAutostarts:"), uintptr(1))
+
+	qlWindow.Send(objc.RegisterName("setContentView:"), newView)
+	if oldView != 0 {
+		oldView.Send(objc.RegisterName("autorelease"))
+	}
+	qlView = newView
 
 	if titlePrefix == "" {
 		titlePrefix = "预览"
