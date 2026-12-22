@@ -488,7 +488,10 @@ func TestMultiRemoteConnectionsTransfersAndFileOps(t *testing.T) {
 		t.Fatal("expected f2 session on same machine to remain connected")
 	}
 
-	// Update check with no GitHub repo returns latest cleanly.
+	// Update check with no GitHub repo returns latest cleanly without hitting network.
+	if _, err := svc.SetGitHubRepo(""); err != nil {
+		t.Fatal(err)
+	}
 	upd := svc.CheckForUpdates(context.Background(), "0.1.0")
 	if upd.HasUpdate || !strings.Contains(upd.Message, "最新") {
 		t.Fatalf("unexpected update check result: %+v", upd)

@@ -22,7 +22,7 @@
 
 ## Why Ginkgo
 
-Ginkgo is written in pure Go with native GPU rendering via MyGo—no Electron, no bundled browser. The packaged binary is around **16 MB** (5.7 MB macOS DMG) and runs on both macOS and Windows.
+Ginkgo is written in pure Go with native GPU rendering via MyGo—no Electron, no bundled browser. The packaged binary is around **16 MB** (5.7 MB macOS DMG) and runs on macOS (Apple Silicon), Windows (amd64), and Linux (amd64).
 
 ## Features
 
@@ -48,8 +48,8 @@ Requires Go (see `go.mod`; the MyGo CLI is pinned as a Go tool).
 # Run locally
 go tool mygo run .
 
-# Build for macOS and Windows
-go tool mygo build -platform darwin/arm64,windows/amd64 -skip-installer
+# Build for macOS (arm64), Windows (amd64), and Linux (amd64)
+go tool mygo build -platform darwin/arm64,windows/amd64,linux/amd64 -skip-installer
 ```
 
 ## Credits

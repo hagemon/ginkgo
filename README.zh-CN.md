@@ -22,7 +22,7 @@
 
 ## 简介
 
-Ginkgo 使用纯 Go 开发，界面由 MyGo 原生 GPU 渲染，不依赖 Electron 或内嵌浏览器。支持 macOS 和 Windows，程序包约 **16 MB**（macOS DMG 约 5.7 MB）。
+Ginkgo 使用纯 Go 开发，界面由 MyGo 原生 GPU 渲染，不依赖 Electron 或内嵌浏览器。支持 macOS (arm64)、Windows (amd64) 和 Linux (amd64)，程序包约 **16 MB**（macOS DMG 约 5.7 MB）。
 
 ## 主要功能
 
@@ -48,8 +48,8 @@ Ginkgo 使用纯 Go 开发，界面由 MyGo 原生 GPU 渲染，不依赖 Electr
 # 本地运行
 go tool mygo run .
 
-# 构建 macOS 与 Windows 版本
-go tool mygo build -platform darwin/arm64,windows/amd64 -skip-installer
+# 构建 macOS (arm64)、Windows (amd64) 与 Linux (amd64) 版本
+go tool mygo build -platform darwin/arm64,windows/amd64,linux/amd64 -skip-installer
 ```
 
 ## 致谢

@@ -1,0 +1,70 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Vet and test
+        run: |
+          go tool mygo vet .
+          CGO_ENABLED=0 go test ./...
+
+      - name: Build macOS (arm64), Windows (amd64), Linux (amd64)
+        run: |
+          go tool mygo build -platform darwin/arm64,windows/amd64,linux/amd64 -skip-installer
+
+      - name: Package release assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION=$(python3 -c 'import json; print(json.load(open("mygo.json"))["version"])')
+          mkdir -p release-assets
+          cp "build/darwin-arm64/ginkgo-${VERSION}-arm64.dmg" "release-assets/ginkgo-${VERSION}-macos-arm64.dmg"
+          cp "build/windows-amd64/Ginkgo.exe" "release-assets/ginkgo-${VERSION}-windows-amd64.exe"
+          zip -j -9 "release-assets/ginkgo-${VERSION}-linux-amd64.zip" "build/linux-amd64/ginkgo"
+          ls -lh release-assets
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          NOTES=$(git tag -l --format='%(contents)' "${TAG}" | sed -e 's/[[:space:]]*$//')
+
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" release-assets/* --clobber
+            if [ -n "${NOTES}" ]; then
+              gh release edit "${TAG}" --notes "${NOTES}"
+            fi
+          elif [ -n "${NOTES}" ]; then
+            gh release create "${TAG}" release-assets/* \
+              --title "Ginkgo ${TAG}" \
+              --notes "${NOTES}"
+          else
+            gh release create "${TAG}" release-assets/* \
+              --title "Ginkgo ${TAG}" \
+              --generate-notes
+          fi

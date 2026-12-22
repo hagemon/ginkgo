@@ -16,6 +16,7 @@ const (
 	defaultSidebarWidth = 248
 	minSidebarWidth     = 190
 	maxSidebarWidth     = 420
+	defaultGitHubRepo   = "hagemon/ginkgo"
 )
 
 type configStore struct {
@@ -36,6 +37,7 @@ func newConfigStore(dir string) (*configStore, error) {
 		path: filepath.Join(dir, "config.json"),
 		cfg: AppConfig{
 			DefaultLocalDir: home,
+			GitHubRepo:      defaultGitHubRepo,
 			SidebarWidth:    defaultSidebarWidth,
 			Theme:           "system",
 			Language:        "zh-CN",
@@ -64,6 +66,9 @@ func (s *configStore) load() error {
 	home, _ := os.UserHomeDir()
 	if strings.TrimSpace(cfg.DefaultLocalDir) == "" {
 		cfg.DefaultLocalDir = home
+	}
+	if strings.TrimSpace(cfg.GitHubRepo) == "" {
+		cfg.GitHubRepo = defaultGitHubRepo
 	}
 	if cfg.SidebarWidth < minSidebarWidth || cfg.SidebarWidth > maxSidebarWidth {
 		cfg.SidebarWidth = defaultSidebarWidth
