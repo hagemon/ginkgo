@@ -50,6 +50,9 @@ type UpdateCheckResult struct {
 	LatestVersion  string `json:"latestVersion"`
 	HasUpdate      bool   `json:"hasUpdate"`
 	ReleaseURL     string `json:"releaseUrl,omitempty"`
+	AssetName      string `json:"assetName,omitempty"`
+	DownloadURL    string `json:"downloadUrl,omitempty"`
+	AssetSize      int64  `json:"assetSize,omitempty"`
 	Error          string `json:"error,omitempty"`
 	Message        string `json:"message"`
 }

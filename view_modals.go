@@ -588,16 +588,33 @@ func (a *appModel) settingsGeneralPage() {
 
 		ui.Show(func() bool {
 			r := a.updateResult.Get()
-			return r.HasUpdate && r.ReleaseURL != ""
+			return r.HasUpdate && (r.DownloadURL != "" || r.ReleaseURL != "")
 		}, func() {
-			ui.ButtonBase().Style(stPrimaryBtn, s.Height(28), s.Padding(0, 10), s.FontSize(12)).
-				Label(a.trFn("settings.downloadUpdate")).
-				OnClick(func() { a.openURL(a.updateResult.Peek().ReleaseURL) }).
-				Children(func() { ui.Text(a.trFn("settings.downloadUpdate")) })
+			ui.ButtonBase().Style(stPrimaryBtn, s.Height(28), s.Padding(0, 10), s.FontSize(12), s.Shrink(0)).
+				Disabled(a.updateInstalling).
+				Label(a.trFn("settings.updateRestart")).
+				OnClick(a.installUpdateAndRestart).
+				Children(func() {
+					ui.Show(a.updateInstalling, func() {
+						pixelSpinner(3.5)
+					})
+					ui.Text(func() string {
+						if a.updateInstalling.Get() {
+							if pct := a.updateProgress.Get(); pct > 0 {
+								return a.trf("settings.updatingPct", pct)
+							}
+							return a.tr("settings.updating")
+						}
+						if a.updateResult.Get().DownloadURL != "" {
+							return a.tr("settings.updateRestart")
+						}
+						return a.tr("settings.downloadUpdate")
+					})
+				})
 		})
 
 		ui.ButtonBase().Style(stSecondaryBtn, s.Height(28), s.Padding(0, 11), s.FontSize(12), s.Shrink(0)).
-			Disabled(a.updateChecking).
+			Disabled(func() bool { return a.updateChecking.Get() || a.updateInstalling.Get() }).
 			Label(a.trFn("settings.checkUpdate")).
 			OnClick(a.checkUpdates).
 			Children(func() {

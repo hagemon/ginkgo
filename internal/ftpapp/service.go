@@ -122,6 +122,16 @@ func (s *Service) CheckForUpdates(ctx context.Context, currentVersion string) Up
 	return checkGitHubUpdates(ctx, currentVersion, cfg.GitHubRepo)
 }
 
+// ApplyUpdateAndRelaunch downloads the release package and stages in-place update + restart.
+func (s *Service) ApplyUpdateAndRelaunch(ctx context.Context, downloadURL, assetName string, onProgress func(downloaded, total int64)) error {
+	return ApplyUpdateAndRelaunch(ctx, downloadURL, assetName, onProgress)
+}
+
+// RefreshInstalledCLI refreshes already-installed CLI wrappers without installing missing ones.
+func (s *Service) RefreshInstalledCLI() {
+	RefreshInstalledCLI()
+}
+
 // GetCLIStatus returns installation status for the `gink` CLI (and WSL on Windows).
 func (s *Service) GetCLIStatus() CLIStatus {
 	return GetCLIStatus()

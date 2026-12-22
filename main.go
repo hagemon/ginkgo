@@ -278,6 +278,9 @@ func main() {
 		if initialCLI.LocalPath != "" || initialCLI.MachineID != "" {
 			app.applyCLIOpenTarget(initialCLI)
 		}
+		if hasStartupFlag(os.Args, "--post-update-refresh-cli") {
+			go svc.RefreshInstalledCLI()
+		}
 	})
 
 	if err := mygo.App.Run(); err != nil {

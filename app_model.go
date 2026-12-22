@@ -272,6 +272,8 @@ type appModel struct {
 	settingsLocalDir *ui.Signal[string]
 	settingsError    *ui.Signal[string]
 	updateChecking   *ui.Signal[bool]
+	updateInstalling *ui.Signal[bool]
+	updateProgress   *ui.Signal[int]
 	updateResult     *ui.Signal[ftpapp.UpdateCheckResult]
 	cliStatus        *ui.Signal[ftpapp.CLIStatus]
 	cliBusy          *ui.Signal[bool]
@@ -299,7 +301,7 @@ type appModel struct {
 	zipRunning   *ui.Signal[bool]
 
 	copyFilesFn   func(paths ...string) error
-	openPreviewFn func(localPath string) error
+	openPreviewFn func(localPath, titlePrefix string) error
 	previewBusy   map[string]bool
 
 	// Unified confirmation modal (used for all delete actions & file overwrite prompts)
@@ -388,6 +390,8 @@ func newAppModel(svc *ftpapp.Service) *appModel {
 		settingsLocalDir: ui.NewSignal(boot.Config.DefaultLocalDir),
 		settingsError:    ui.NewSignal(""),
 		updateChecking:   ui.NewSignal(false),
+		updateInstalling: ui.NewSignal(false),
+		updateProgress:   ui.NewSignal(0),
 		updateResult: ui.NewSignal(ftpapp.UpdateCheckResult{
 			CurrentVersion: appVersion,
 			LatestVersion:  appVersion,
@@ -609,9 +613,11 @@ func (a *appModel) previewRemoteFile(entry ftpapp.FileEntry) {
 			})
 			return
 		}
-		if err := openFn(cachedPath); err != nil {
-			a.post(func() { a.toast(a.trfPeek("toast.previewFail", err.Error())) })
-		}
+		a.post(func() {
+			if err := openFn(cachedPath, a.trPeek("menu.preview")); err != nil {
+				a.toast(a.trfPeek("toast.previewFail", err.Error()))
+			}
+		})
 	}()
 }
 
@@ -1391,7 +1397,7 @@ func (a *appModel) applyCLIOpenTarget(target ftpapp.CLIOpenTarget) {
 }
 
 func (a *appModel) checkUpdates() {
-	if a.updateChecking.Peek() {
+	if a.updateChecking.Peek() || a.updateInstalling.Peek() {
 		return
 	}
 	a.updateChecking.Set(true)
@@ -1408,6 +1414,43 @@ func (a *appModel) checkUpdates() {
 			default:
 				a.toast(a.trfPeek("settings.latest", appVersion))
 			}
+		})
+	}()
+}
+
+func (a *appModel) installUpdateAndRestart() {
+	if a.updateInstalling.Peek() {
+		return
+	}
+	res := a.updateResult.Peek()
+	if res.DownloadURL == "" {
+		if res.ReleaseURL != "" {
+			a.openURL(res.ReleaseURL)
+		}
+		return
+	}
+	a.updateInstalling.Set(true)
+	a.updateProgress.Set(0)
+	a.settingsError.Set("")
+
+	go func() {
+		err := a.svc.ApplyUpdateAndRelaunch(context.Background(), res.DownloadURL, res.AssetName, func(downloaded, total int64) {
+			if total > 0 {
+				pct := int(downloaded * 100 / total)
+				if pct > 100 {
+					pct = 100
+				}
+				a.post(func() { a.updateProgress.Set(pct) })
+			}
+		})
+		a.post(func() {
+			if err != nil {
+				a.updateInstalling.Set(false)
+				a.settingsError.Set(err.Error())
+				a.toast(a.trfPeek("settings.updateFail", err.Error()))
+				return
+			}
+			mygo.App.Quit()
 		})
 	}()
 }

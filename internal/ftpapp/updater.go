@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -12,10 +13,17 @@ import (
 
 var githubAPIBase = "https://api.github.com"
 
+type githubReleaseAsset struct {
+	Name               string `json:"name"`
+	BrowserDownloadURL string `json:"browser_download_url"`
+	Size               int64  `json:"size"`
+}
+
 type githubRelease struct {
-	TagName string `json:"tag_name"`
-	HTMLURL string `json:"html_url"`
-	Draft   bool   `json:"draft"`
+	TagName string               `json:"tag_name"`
+	HTMLURL string               `json:"html_url"`
+	Draft   bool                 `json:"draft"`
+	Assets  []githubReleaseAsset `json:"assets"`
 }
 
 func checkGitHubUpdates(ctx context.Context, currentVersion, repo string) UpdateCheckResult {
@@ -118,7 +126,7 @@ func checkGitHubUpdates(ctx context.Context, currentVersion, repo string) Update
 		}
 	}
 
-	return UpdateCheckResult{
+	res := UpdateCheckResult{
 		Checked:        true,
 		IsLatest:       false,
 		CurrentVersion: cur,
@@ -127,6 +135,55 @@ func checkGitHubUpdates(ctx context.Context, currentVersion, repo string) Update
 		ReleaseURL:     rel.HTMLURL,
 		Message:        fmt.Sprintf("发现新版本 v%s（当前 v%s）", latest, cur),
 	}
+	if asset := selectReleaseAsset(rel.Assets, runtime.GOOS, runtime.GOARCH); asset != nil {
+		res.AssetName = asset.Name
+		res.DownloadURL = asset.BrowserDownloadURL
+		res.AssetSize = asset.Size
+	}
+	return res
+}
+
+func selectReleaseAsset(assets []githubReleaseAsset, goos, goarch string) *githubReleaseAsset {
+	var wantExt string
+	var preferTokens []string
+	switch goos {
+	case "darwin":
+		wantExt = ".dmg"
+		if goarch == "arm64" {
+			preferTokens = []string{"macos-arm64", "arm64"}
+		} else {
+			preferTokens = []string{"macos-amd64", "amd64", "x64"}
+		}
+	case "windows":
+		wantExt = ".exe"
+		preferTokens = []string{"windows-amd64", "amd64", "windows"}
+	case "linux":
+		wantExt = ".zip"
+		preferTokens = []string{"linux-amd64", "linux"}
+	default:
+		return nil
+	}
+
+	var fallback *githubReleaseAsset
+	for i := range assets {
+		a := &assets[i]
+		if a.BrowserDownloadURL == "" {
+			continue
+		}
+		lower := strings.ToLower(a.Name)
+		if !strings.HasSuffix(lower, wantExt) {
+			continue
+		}
+		if fallback == nil {
+			fallback = a
+		}
+		for _, tok := range preferTokens {
+			if strings.Contains(lower, tok) {
+				return a
+			}
+		}
+	}
+	return fallback
 }
 
 // compareSemver compares two semantic version strings (with optional leading 'v' and prerelease suffix).

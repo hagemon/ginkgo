@@ -336,3 +336,19 @@ func UninstallWSLCLI(distro string) error {
 	}
 	return exec.Command("wsl.exe", "-d", distro, "--", "rm", "-f", "$HOME/.local/bin/gink").Run()
 }
+
+// RefreshInstalledCLI re-writes CLI wrappers ONLY where the user has already installed them.
+// If the user never installed the CLI (or never installed it in a given WSL distro), it does nothing.
+func RefreshInstalledCLI() {
+	st := GetCLIStatus()
+	if st.PrimaryInstalled {
+		_, _ = InstallCLI()
+	}
+	if runtime.GOOS == "windows" {
+		for _, d := range st.WSLDistros {
+			if d.Installed {
+				_, _ = InstallWSLCLI(d.Name)
+			}
+		}
+	}
+}

@@ -155,6 +155,9 @@ var translations = map[string]map[string]string{
 		"settings.checkUpdate":     "检查更新",
 		"settings.checking":        "检查中...",
 		"settings.downloadUpdate":  "前往下载",
+		"settings.updateRestart":   "更新并重启",
+		"settings.updating":        "更新中...",
+		"settings.updatingPct":     "下载中 %d%%",
 		"settings.latest":          "当前已是最新版本 (v%s)",
 		"settings.updateFail":      "检查更新失败: %s",
 
@@ -359,6 +362,9 @@ var translations = map[string]map[string]string{
 		"settings.checkUpdate":     "檢查更新",
 		"settings.checking":        "檢查中...",
 		"settings.downloadUpdate":  "前往下載",
+		"settings.updateRestart":   "更新並重啟",
+		"settings.updating":        "更新中...",
+		"settings.updatingPct":     "下載中 %d%%",
 		"settings.latest":          "目前已是最新版本 (v%s)",
 		"settings.updateFail":      "檢查更新失敗: %s",
 
@@ -563,6 +569,9 @@ var translations = map[string]map[string]string{
 		"settings.checkUpdate":     "Check for Updates",
 		"settings.checking":        "Checking...",
 		"settings.downloadUpdate":  "Download",
+		"settings.updateRestart":   "Update & Restart",
+		"settings.updating":        "Updating...",
+		"settings.updatingPct":     "Downloading %d%%",
 		"settings.latest":          "You are up to date (v%s)",
 		"settings.updateFail":      "Update check failed: %s",
 

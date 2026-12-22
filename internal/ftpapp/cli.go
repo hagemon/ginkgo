@@ -24,6 +24,45 @@ type CLIOpenTarget struct {
 	FolderID  string `json:"folderId,omitempty"`
 }
 
+// AmbiguousMachineError is returned when multiple saved machines share the same alias.
+// Interactive CLI sessions can let the user pick one with arrow keys.
+type AmbiguousMachineError struct {
+	Alias      string
+	FolderSpec string
+	HasFolder  bool
+	Matches    []Machine
+}
+
+func (e *AmbiguousMachineError) Error() string {
+	ips := make([]string, 0, len(e.Matches))
+	for _, m := range e.Matches {
+		ips = append(ips, m.Host)
+	}
+	return fmt.Sprintf("找到多台名为 %q 的机器 (IP: %s)，请用 %s@<IP> 指定", e.Alias, strings.Join(ips, ", "), e.Alias)
+}
+
+// ResolveFolderForMachine resolves an optional preset folder name/path under a chosen machine.
+func ResolveFolderForMachine(m Machine, folderSpec string, hasFolder bool) (string, error) {
+	if len(m.Folders) == 0 {
+		return "", fmt.Errorf("机器 %q 下没有可用预设目录", m.Alias)
+	}
+	if !hasFolder || strings.TrimSpace(folderSpec) == "" {
+		return m.Folders[0].ID, nil
+	}
+	folderSpec = strings.TrimSpace(folderSpec)
+	for _, f := range m.Folders {
+		if strings.TrimSpace(f.Name) == folderSpec {
+			return f.ID, nil
+		}
+	}
+	for _, f := range m.Folders {
+		if strings.TrimSpace(f.Path) == folderSpec {
+			return f.ID, nil
+		}
+	}
+	return "", fmt.Errorf("机器 %q 下未找到目录 %q", m.Alias, folderSpec)
+}
+
 // ResolveCLITarget parses and validates `gink` CLI arguments against saved config:
 //   - gink .           -> localPath only
 //   - gink . mini      -> localPath + machine alias "mini" default folder
@@ -143,33 +182,20 @@ func resolveCLIRemoteSpec(machines []Machine, spec string) (machineID, folderID 
 		return "", "", fmt.Errorf("未找到名为 %q 的机器", aliasFilter)
 	}
 	if len(matches) > 1 {
-		ips := make([]string, 0, len(matches))
-		for _, m := range matches {
-			ips = append(ips, m.Host)
+		return "", "", &AmbiguousMachineError{
+			Alias:      aliasFilter,
+			FolderSpec: folderPart,
+			HasFolder:  hasFolder,
+			Matches:    matches,
 		}
-		return "", "", fmt.Errorf("找到多台名为 %q 的机器 (IP: %s)，请用 %s@<IP> 指定", aliasFilter, strings.Join(ips, ", "), aliasFilter)
 	}
 
 	m := matches[0]
-	if len(m.Folders) == 0 {
-		return "", "", fmt.Errorf("机器 %q 下没有可用预设目录", m.Alias)
+	fid, err := ResolveFolderForMachine(m, folderPart, hasFolder)
+	if err != nil {
+		return "", "", err
 	}
-	if !hasFolder || folderPart == "" {
-		return m.ID, m.Folders[0].ID, nil
-	}
-
-	// Match preset folder by display name first, then fall back to exact preset path.
-	for _, f := range m.Folders {
-		if strings.TrimSpace(f.Name) == folderPart {
-			return m.ID, f.ID, nil
-		}
-	}
-	for _, f := range m.Folders {
-		if strings.TrimSpace(f.Path) == folderPart {
-			return m.ID, f.ID, nil
-		}
-	}
-	return "", "", fmt.Errorf("机器 %q 下未找到目录 %q", m.Alias, folderPart)
+	return m.ID, fid, nil
 }
 
 // --- Single-instance Local Loopback IPC ---
