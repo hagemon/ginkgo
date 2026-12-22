@@ -799,6 +799,13 @@ func (a *appModel) fileEntryRowView(
 ) {
 	isSelected := ui.NewMemo(func() bool { return p.selected.Has(entry.Path) })
 	isDropFolder := ui.NewMemo(func() bool { return entry.IsDir && p.folderDrop.Get() == entry.Path })
+	isPreviewLoading := ui.NewMemo(func() bool {
+		if p.side != sideRemote || entry.IsDir {
+			return false
+		}
+		sid := a.activeSessionID.Get()
+		return sid != "" && a.previewLoading.Has(sid+"|"+entry.Path)
+	})
 
 	row := ui.Row().Style(
 		s.Width(s.Fill),
@@ -899,7 +906,11 @@ func (a *appModel) fileEntryRowView(
 				s.TextColor(colText),
 				s.SingleLine(true),
 				s.MinWidth(0),
+				s.Shrink(1),
 			)
+			ui.Show(isPreviewLoading, func() {
+				pixelSpinner(2.5)
+			})
 		})
 
 		sizeText := "—"

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 )
@@ -15,6 +16,12 @@ const MaxPreviewFileSize int64 = 10 * 1024 * 1024
 
 // ErrPreviewTooLarge is returned when a remote file exceeds MaxPreviewFileSize.
 var ErrPreviewTooLarge = errors.New("文件大于 10 MB，暂不支持直接预览")
+
+type previewCacheEntry struct {
+	localPath string
+	size      int64
+	modTime   int64
+}
 
 type limitedWriter struct {
 	w       io.Writer
@@ -39,6 +46,11 @@ func sanitizePreviewFileName(name string) string {
 	return base
 }
 
+func previewCacheKey(machineID, remotePath string) string {
+	clean := path.Clean(strings.ReplaceAll(strings.TrimSpace(remotePath), "\\", "/"))
+	return fmt.Sprintf("%s|%s", machineID, clean)
+}
+
 func (s *Service) ensurePreviewDir() (string, error) {
 	s.previewMu.Lock()
 	defer s.previewMu.Unlock()
@@ -53,7 +65,7 @@ func (s *Service) ensurePreviewDir() (string, error) {
 	}
 	s.previewDir = dir
 	if s.previewCache == nil {
-		s.previewCache = make(map[string]string)
+		s.previewCache = make(map[string]previewCacheEntry)
 	}
 	return dir, nil
 }
@@ -69,9 +81,36 @@ func (s *Service) cleanupPreviewCache() {
 	}
 }
 
+// lookupPreviewCache returns an existing cached local file path when a previously
+// previewed remote file matches the same machine, path, size, and modTime.
+func (s *Service) lookupPreviewCache(machineID, remotePath string, size, modTime int64) (string, bool) {
+	key := previewCacheKey(machineID, remotePath)
+	s.previewMu.Lock()
+	cached, ok := s.previewCache[key]
+	s.previewMu.Unlock()
+	if !ok || cached.localPath == "" {
+		return "", false
+	}
+	if size > 0 && cached.size != size {
+		return "", false
+	}
+	if modTime > 0 && cached.modTime > 0 && cached.modTime != modTime {
+		return "", false
+	}
+	st, err := os.Stat(cached.localPath)
+	if err != nil || st.IsDir() {
+		return "", false
+	}
+	if size > 0 && st.Size() != size {
+		return "", false
+	}
+	return cached.localPath, true
+}
+
 // FetchRemoteForPreview downloads a remote file (<= 10 MB) into Ginkgo's session
 // temp directory so it can be opened with macOS Quick Look or the OS default app.
-// Cached files persist until Service.Close() is called when Ginkgo exits.
+// Cached files persist until Service.Close() is called when Ginkgo exits, and can
+// also be reused directly when downloading the same file.
 func (s *Service) FetchRemoteForPreview(ctx context.Context, sessionID string, entry FileEntry) (string, error) {
 	if entry.IsDir {
 		return "", errors.New("无法预览文件夹")
@@ -84,15 +123,11 @@ func (s *Service) FetchRemoteForPreview(ctx context.Context, sessionID string, e
 		return "", errors.New("远端机器尚未连接")
 	}
 
-	cacheKey := fmt.Sprintf("%s|%s|%d|%d", sessionID, entry.Path, entry.Size, entry.ModTime)
-	s.previewMu.Lock()
-	if cached, ok := s.previewCache[cacheKey]; ok && cached != "" {
-		if st, err := os.Stat(cached); err == nil && !st.IsDir() {
-			s.previewMu.Unlock()
-			return cached, nil
-		}
+	machineID := sess.state.MachineID
+	resolvedPath := sess.client.ResolvePath(entry.Path)
+	if cachedPath, ok := s.lookupPreviewCache(machineID, resolvedPath, entry.Size, entry.ModTime); ok {
+		return cachedPath, nil
 	}
-	s.previewMu.Unlock()
 
 	rootDir, err := s.ensurePreviewDir()
 	if err != nil {
@@ -113,7 +148,7 @@ func (s *Service) FetchRemoteForPreview(ctx context.Context, sessionID string, e
 	}
 
 	lw := &limitedWriter{w: f, limit: MaxPreviewFileSize}
-	_, dlErr := sess.client.Download(ctx, entry.Path, lw, nil)
+	written, dlErr := sess.client.Download(ctx, resolvedPath, lw, nil)
 	closeErr := f.Close()
 	if dlErr != nil {
 		_ = os.RemoveAll(slotDir)
@@ -131,9 +166,21 @@ func (s *Service) FetchRemoteForPreview(ctx context.Context, sessionID string, e
 		return "", err
 	}
 
+	actualSize := written
+	if actualSize <= 0 {
+		if st, err := os.Stat(targetPath); err == nil {
+			actualSize = st.Size()
+		}
+	}
+
+	key := previewCacheKey(machineID, resolvedPath)
 	s.previewMu.Lock()
 	if s.previewCache != nil {
-		s.previewCache[cacheKey] = targetPath
+		s.previewCache[key] = previewCacheEntry{
+			localPath: targetPath,
+			size:      actualSize,
+			modTime:   entry.ModTime,
+		}
 	}
 	s.previewMu.Unlock()
 	return targetPath, nil

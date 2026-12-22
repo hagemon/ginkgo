@@ -13,29 +13,36 @@ import (
 )
 
 type transferJob struct {
-	task   TransferTask
-	ctx    context.Context
-	cancel context.CancelFunc
-	client RemoteClient
+	task    TransferTask
+	modTime int64
+	ctx     context.Context
+	cancel  context.CancelFunc
+	client  RemoteClient
 }
 
 type transferManager struct {
-	mu      sync.Mutex
-	cond    *sync.Cond
-	order   []string
-	jobs    map[string]*transferJob
-	queue   []*transferJob
-	closed  bool
-	onEvent func(TransferTask)
+	mu                 sync.Mutex
+	cond               *sync.Cond
+	order              []string
+	jobs               map[string]*transferJob
+	queue              []*transferJob
+	closed             bool
+	onEvent            func(TransferTask)
+	lookupPreviewCache func(machineID, remotePath string, size, modTime int64) (string, bool)
 }
 
-func newTransferManager(concurrency int, onEvent func(TransferTask)) *transferManager {
+func newTransferManager(
+	concurrency int,
+	onEvent func(TransferTask),
+	lookupPreviewCache func(machineID, remotePath string, size, modTime int64) (string, bool),
+) *transferManager {
 	if concurrency <= 0 {
 		concurrency = 3
 	}
 	tm := &transferManager{
-		jobs:    make(map[string]*transferJob),
-		onEvent: onEvent,
+		jobs:               make(map[string]*transferJob),
+		onEvent:            onEvent,
+		lookupPreviewCache: lookupPreviewCache,
 	}
 	tm.cond = sync.NewCond(&tm.mu)
 	for i := 0; i < concurrency; i++ {
@@ -165,7 +172,7 @@ func (tm *transferManager) enqueueUpload(m Machine, client RemoteClient, localPa
 			StartedAt:    now,
 		})
 	}
-	return tm.enqueueBatch(tasks, client), nil
+	return tm.enqueueBatch(tasks, nil, client), nil
 }
 
 func (tm *transferManager) enqueueDownload(m Machine, client RemoteClient, remotePaths []string, localDir string) ([]TransferTask, error) {
@@ -182,6 +189,7 @@ func (tm *transferManager) enqueueDownload(m Machine, client RemoteClient, remot
 		remotePath  string
 		localPath   string
 		size        int64
+		modTime     int64
 	}
 	var specs []fileSpec
 
@@ -201,6 +209,7 @@ func (tm *transferManager) enqueueDownload(m Machine, client RemoteClient, remot
 				remotePath:  st.Path,
 				localPath:   filepath.Join(dstDir, st.Name),
 				size:        st.Size,
+				modTime:     st.ModTime,
 			})
 			return nil
 		}
@@ -228,6 +237,7 @@ func (tm *transferManager) enqueueDownload(m Machine, client RemoteClient, remot
 					remotePath:  child.Path,
 					localPath:   filepath.Join(subLocal, child.Name),
 					size:        child.Size,
+					modTime:     child.ModTime,
 				})
 			}
 		}
@@ -245,6 +255,7 @@ func (tm *transferManager) enqueueDownload(m Machine, client RemoteClient, remot
 	}
 
 	tasks := make([]TransferTask, 0, len(specs))
+	modTimes := make([]int64, 0, len(specs))
 	now := time.Now().UnixMilli()
 	for _, sp := range specs {
 		tasks = append(tasks, TransferTask{
@@ -259,11 +270,12 @@ func (tm *transferManager) enqueueDownload(m Machine, client RemoteClient, remot
 			Status:       TransferQueued,
 			StartedAt:    now,
 		})
+		modTimes = append(modTimes, sp.modTime)
 	}
-	return tm.enqueueBatch(tasks, client), nil
+	return tm.enqueueBatch(tasks, modTimes, client), nil
 }
 
-func (tm *transferManager) enqueueBatch(tasks []TransferTask, client RemoteClient) []TransferTask {
+func (tm *transferManager) enqueueBatch(tasks []TransferTask, modTimes []int64, client RemoteClient) []TransferTask {
 	if len(tasks) == 0 {
 		return nil
 	}
@@ -278,11 +290,16 @@ func (tm *transferManager) enqueueBatch(tasks []TransferTask, client RemoteClien
 
 	for i := range tasks {
 		ctx, cancel := context.WithCancel(context.Background())
+		var mt int64
+		if i < len(modTimes) {
+			mt = modTimes[i]
+		}
 		job := &transferJob{
-			task:   tasks[i],
-			ctx:    ctx,
-			cancel: cancel,
-			client: client,
+			task:    tasks[i],
+			modTime: mt,
+			ctx:     ctx,
+			cancel:  cancel,
+			client:  client,
 		}
 		tm.jobs[tasks[i].ID] = job
 		tm.queue = append(tm.queue, job)
@@ -335,7 +352,7 @@ func (tm *transferManager) runJob(job *transferJob) {
 	case TransferUpload:
 		finalBytes, err = tm.execUpload(ctx, snap, client, tracker)
 	case TransferDownload:
-		finalBytes, err = tm.execDownload(ctx, snap, client, tracker)
+		finalBytes, err = tm.execDownload(ctx, snap, job.modTime, client, tracker)
 	}
 
 	if errors.Is(err, context.Canceled) || ctx.Err() != nil {
@@ -367,7 +384,7 @@ func (tm *transferManager) execUpload(ctx context.Context, task TransferTask, cl
 	return pr.total, nil
 }
 
-func (tm *transferManager) execDownload(ctx context.Context, task TransferTask, client RemoteClient, tracker *speedTracker) (int64, error) {
+func (tm *transferManager) execDownload(ctx context.Context, task TransferTask, modTime int64, client RemoteClient, tracker *speedTracker) (int64, error) {
 	if err := os.MkdirAll(filepath.Dir(task.TargetPath), 0o755); err != nil {
 		return 0, err
 	}
@@ -377,9 +394,23 @@ func (tm *transferManager) execDownload(ctx context.Context, task TransferTask, 
 		return 0, err
 	}
 
-	written, err := client.Download(ctx, task.SourcePath, f, func(n int64) {
-		tracker.Update(n)
-	})
+	var written int64
+	copiedFromCache := false
+	if tm.lookupPreviewCache != nil {
+		if cachedPath, ok := tm.lookupPreviewCache(task.MachineID, task.SourcePath, task.TotalBytes, modTime); ok {
+			if src, openErr := os.Open(cachedPath); openErr == nil {
+				cr := &countingReader{ctx: ctx, r: src, tracker: tracker}
+				written, err = io.Copy(f, cr)
+				_ = src.Close()
+				copiedFromCache = true
+			}
+		}
+	}
+	if !copiedFromCache {
+		written, err = client.Download(ctx, task.SourcePath, f, func(n int64) {
+			tracker.Update(n)
+		})
+	}
 	closeErr := f.Close()
 	if err != nil {
 		_ = os.Remove(tmpPath)

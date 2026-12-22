@@ -29,7 +29,7 @@ type Service struct {
 
 	previewMu    sync.Mutex
 	previewDir   string
-	previewCache map[string]string
+	previewCache map[string]previewCacheEntry
 
 	onConnection func(ConnectionState)
 	dial         func(context.Context, Machine) (RemoteClient, error)
@@ -59,7 +59,7 @@ func NewService(opts ServiceOptions) (*Service, error) {
 		onConnection: opts.OnConnection,
 		dial:         dialFn,
 	}
-	s.transfers = newTransferManager(3, opts.OnTransfer)
+	s.transfers = newTransferManager(3, opts.OnTransfer, s.lookupPreviewCache)
 	return s, nil
 }
 
