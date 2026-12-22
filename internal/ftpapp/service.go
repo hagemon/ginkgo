@@ -27,6 +27,10 @@ type Service struct {
 	mu       sync.RWMutex
 	sessions map[string]*activeSession
 
+	previewMu    sync.Mutex
+	previewDir   string
+	previewCache map[string]string
+
 	onConnection func(ConnectionState)
 	dial         func(context.Context, Machine) (RemoteClient, error)
 }
@@ -59,7 +63,7 @@ func NewService(opts ServiceOptions) (*Service, error) {
 	return s, nil
 }
 
-// Close terminates all active remote connections and ongoing transfers.
+// Close terminates all active remote connections, ongoing transfers, and preview temp files.
 func (s *Service) Close() {
 	s.transfers.cancelAll()
 	s.mu.Lock()
@@ -71,6 +75,7 @@ func (s *Service) Close() {
 			_ = sess.client.Close()
 		}
 	}
+	s.cleanupPreviewCache()
 }
 
 // Bootstrap returns initial platform info, config, active connections, and transfers.

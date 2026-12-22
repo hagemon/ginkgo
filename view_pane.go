@@ -833,6 +833,8 @@ func (a *appModel) fileEntryRowView(
 					navigate(entry.Path)
 				} else if p.side == sideLocal {
 					a.openLocalFile(entry.Path)
+				} else {
+					a.previewRemoteFile(entry)
 				}
 				return
 			}
@@ -842,6 +844,9 @@ func (a *appModel) fileEntryRowView(
 		}).
 		ContextMenu(func(m *ui.Menu) {
 			targets := p.selectedEntriesFor(entry)
+			if p.side == sideRemote && len(targets) == 1 && !targets[0].IsDir {
+				m.Item(a.trPeek("menu.preview")).OnClick(func() { a.previewRemoteFile(targets[0]) })
+			}
 			if p.side == sideLocal {
 				m.Item(a.trPeek("menu.copy")).OnClick(func() { a.copyLocalFiles(targets) })
 			}
