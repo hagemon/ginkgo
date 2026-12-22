@@ -117,6 +117,31 @@ func (s *Service) CheckForUpdates(ctx context.Context, currentVersion string) Up
 	return checkGitHubUpdates(ctx, currentVersion, cfg.GitHubRepo)
 }
 
+// GetCLIStatus returns installation status for the `gink` CLI (and WSL on Windows).
+func (s *Service) GetCLIStatus() CLIStatus {
+	return GetCLIStatus()
+}
+
+// InstallCLI installs the `gink` CLI wrapper for the current OS.
+func (s *Service) InstallCLI() (string, error) {
+	return InstallCLI()
+}
+
+// UninstallCLI removes the `gink` CLI wrapper for the current OS.
+func (s *Service) UninstallCLI() error {
+	return UninstallCLI()
+}
+
+// InstallWSLCLI installs the `gink` CLI wrapper inside a Windows WSL distro.
+func (s *Service) InstallWSLCLI(distro string) (string, error) {
+	return InstallWSLCLI(distro)
+}
+
+// UninstallWSLCLI removes the `gink` CLI wrapper inside a Windows WSL distro.
+func (s *Service) UninstallWSLCLI(distro string) error {
+	return UninstallWSLCLI(distro)
+}
+
 // SetSidebarState persists sidebar visibility and width.
 func (s *Service) SetSidebarState(hidden bool, width int) (AppConfig, error) {
 	return s.store.setSidebarState(hidden, width)

@@ -203,8 +203,14 @@ func (a *appModel) view() {
 }
 
 func main() {
+	if handled, code := maybeRunCLI(os.Args); handled {
+		os.Exit(code)
+	}
+
 	// Keep resident heap tighter for a lightweight desktop utility.
 	debug.SetGCPercent(50)
+
+	initialCLI := parseInitialCLITarget(os.Args)
 
 	configDir, err := mygo.App.Path(mygo.PathUserData)
 	if err != nil || configDir == "" {
@@ -232,6 +238,11 @@ func main() {
 	defer svc.Close()
 
 	app = newAppModel(svc)
+
+	ipcSrv, _ := ftpapp.StartIPCServer(configDir, func(target ftpapp.CLIOpenTarget) {
+		app.applyCLIOpenTarget(target)
+	})
+	defer ipcSrv.Close()
 
 	mygo.App.WhenReady(func() {
 		switch app.themeMode.Peek() {
@@ -263,6 +274,9 @@ func main() {
 		app.attachWindow(win)
 		if iconName := app.appIcon.Peek(); iconName != "default" {
 			app.applySystemAppIcon(iconName, false)
+		}
+		if initialCLI.LocalPath != "" || initialCLI.MachineID != "" {
+			app.applyCLIOpenTarget(initialCLI)
 		}
 	})
 

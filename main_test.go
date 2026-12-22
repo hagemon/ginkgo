@@ -211,6 +211,15 @@ func TestNativeUIWorkflows(t *testing.T) {
 	if _, ok := tt.Find("點陣"); !ok {
 		t.Fatal("expected Settings UI to translate live to Traditional Chinese")
 	}
+	// Switch to CLI tab in settings sidebar.
+	if err := tt.Click("CLI"); err != nil {
+		t.Fatalf("failed to click CLI tab: %v", err)
+	}
+	tt.Frame()
+	if _, ok := tt.Find("gink . mini:~"); !ok {
+		t.Fatal("expected CLI command examples in CLI settings tab")
+	}
+
 	// Switch back to Simplified Chinese for remaining checks.
 	app.language.Set("zh-CN")
 	tt.Frame()
