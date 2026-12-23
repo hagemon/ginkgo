@@ -150,3 +150,23 @@ func TestIPCRoundTrip(t *testing.T) {
 		t.Fatalf("expected ipc.json removed after Close, err=%v", err)
 	}
 }
+
+func TestWSLHelpers(t *testing.T) {
+	// UTF-16LE with BOM, CRLF, and docker-desktop entries.
+	raw := []byte{
+		0xFF, 0xFE,
+		'U', 0, 'b', 0, 'u', 0, 'n', 0, 't', 0, 'u', 0, '\r', 0, '\n', 0,
+		'd', 0, 'o', 0, 'c', 0, 'k', 0, 'e', 0, 'r', 0, '-', 0, 'd', 0, 'e', 0, 's', 0, 'k', 0, 't', 0, 'o', 0, 'p', 0, '\r', 0, '\n', 0,
+		'D', 0, 'e', 0, 'b', 0, 'i', 0, 'a', 0, 'n', 0, '\r', 0, '\n', 0,
+		0, 0,
+	}
+	distros := parseWSLDistros(raw)
+	if len(distros) != 2 || distros[0] != "Ubuntu" || distros[1] != "Debian" {
+		t.Fatalf("unexpected parsed WSL distros: %#v", distros)
+	}
+
+	got, ok := windowsDriveToWSLPath(`\\?\C:\Users\Alex\Apps\Ginkgo.exe`, "/mnt")
+	if !ok || got != "/mnt/c/Users/Alex/Apps/Ginkgo.exe" {
+		t.Fatalf("unexpected windowsDriveToWSLPath result: %q ok=%v", got, ok)
+	}
+}

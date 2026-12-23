@@ -237,6 +237,7 @@ Start-Process -FilePath $exe -ArgumentList "--post-update-refresh-cli"
 		return err
 	}
 	cmd := exec.Command("powershell", "-NoProfile", "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass", "-File", psPath)
+	hideCommandWindow(cmd)
 	if err := cmd.Start(); err != nil {
 		_ = os.Remove(staged)
 		return err
