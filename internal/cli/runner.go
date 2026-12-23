@@ -1,4 +1,4 @@
-package main
+package cli
 
 import (
 	"errors"
@@ -13,9 +13,10 @@ import (
 	"golang.org/x/term"
 
 	"ginkgo/internal/ftpapp"
+	"ginkgo/internal/platform"
 )
 
-func resolveCLIConfigDir() string {
+func resolveConfigDir() string {
 	if dir, err := mygo.App.Path(mygo.PathUserData); err == nil && dir != "" {
 		return dir
 	}
@@ -40,9 +41,9 @@ func resolveCLIConfigDir() string {
 	return filepath.Join(home, ".ginkgo")
 }
 
-// maybeRunCLI handles `gink` / `--cli` invocations before GUI initialization.
+// MaybeRun handles `gink` / `--cli` invocations before GUI initialization.
 // Returns (true, exitCode) when the process ran in CLI mode and should exit immediately.
-func maybeRunCLI(args []string) (bool, int) {
+func MaybeRun(args []string) (bool, int) {
 	if len(args) == 0 {
 		return false, 0
 	}
@@ -61,7 +62,7 @@ func maybeRunCLI(args []string) (bool, int) {
 		return false, 0
 	}
 
-	attachParentConsole()
+	platform.AttachParentConsole()
 
 	for _, a := range cliArgs {
 		if a == "-h" || a == "--help" {
@@ -73,7 +74,7 @@ func maybeRunCLI(args []string) (bool, int) {
 		}
 	}
 
-	configDir := resolveCLIConfigDir()
+	configDir := resolveConfigDir()
 	svc, err := ftpapp.NewService(ftpapp.ServiceOptions{ConfigDir: configDir})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "gink: %v\n", err)
@@ -208,8 +209,8 @@ func pickMachineInteractive(alias string, matches []ftpapp.Machine) (ftpapp.Mach
 	}
 }
 
-// parseInitialCLITarget extracts `--open-local`, `--open-machine`, `--open-folder` flags passed by CLI handoff.
-func parseInitialCLITarget(args []string) ftpapp.CLIOpenTarget {
+// ParseInitialTarget extracts `--open-local`, `--open-machine`, `--open-folder` flags passed by CLI handoff.
+func ParseInitialTarget(args []string) ftpapp.CLIOpenTarget {
 	var t ftpapp.CLIOpenTarget
 	for i := 1; i+1 < len(args); i++ {
 		switch args[i] {
@@ -227,7 +228,11 @@ func parseInitialCLITarget(args []string) ftpapp.CLIOpenTarget {
 	return t
 }
 
-func hasStartupFlag(args []string, flag string) bool {
+// HasStartupFlag reports whether args[1:] contains flag.
+func HasStartupFlag(args []string, flag string) bool {
+	if len(args) < 2 {
+		return false
+	}
 	for _, a := range args[1:] {
 		if a == flag {
 			return true

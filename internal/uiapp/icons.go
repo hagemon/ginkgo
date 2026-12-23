@@ -1,7 +1,6 @@
-package main
+package uiapp
 
 import (
-	_ "embed"
 	"math"
 	"sync"
 	"time"
@@ -9,12 +8,6 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
-
-//go:embed assets/icon-ui.png
-var logoPNG []byte
-
-//go:embed assets/icon-dotmatrix-ui.png
-var logoDotMatrixPNG []byte
 
 var (
 	logoBitmapOnce           sync.Once
@@ -58,6 +51,9 @@ var (
 )
 
 func getLogoBitmap() *ui.Bitmap {
+	if len(logoPNG) == 0 {
+		return nil
+	}
 	logoBitmapOnce.Do(func() {
 		if bmp, err := ui.DecodeBitmapScaled(logoPNG, 64); err == nil {
 			logoBitmap = bmp
@@ -67,6 +63,9 @@ func getLogoBitmap() *ui.Bitmap {
 }
 
 func getLogoDotMatrixBitmap() *ui.Bitmap {
+	if len(logoDotMatrixPNG) == 0 {
+		return nil
+	}
 	logoDotMatrixBitmapOnce.Do(func() {
 		if bmp, err := ui.DecodeBitmapScaled(logoDotMatrixPNG, 64); err == nil {
 			logoDotMatrixBitmap = bmp
@@ -76,6 +75,9 @@ func getLogoDotMatrixBitmap() *ui.Bitmap {
 }
 
 func getLogoPreviewDefault() *ui.Bitmap {
+	if len(logoPNG) == 0 {
+		return nil
+	}
 	logoPreviewDefaultOnce.Do(func() {
 		if bmp, err := ui.DecodeBitmapScaled(logoPNG, 128); err == nil {
 			logoPreviewDefault = bmp
@@ -85,6 +87,9 @@ func getLogoPreviewDefault() *ui.Bitmap {
 }
 
 func getLogoPreviewDotMatrix() *ui.Bitmap {
+	if len(logoDotMatrixPNG) == 0 {
+		return nil
+	}
 	logoPreviewDotMatrixOnce.Do(func() {
 		if bmp, err := ui.DecodeBitmapScaled(logoDotMatrixPNG, 128); err == nil {
 			logoPreviewDotMatrix = bmp

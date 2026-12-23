@@ -1,12 +1,31 @@
 //go:build darwin && !ios
 
-package main
+package platform
 
 import (
+	"bytes"
+	"image"
+	"image/color"
+	"image/png"
 	"os"
 	"path/filepath"
 	"testing"
 )
+
+func testIconPNG(t *testing.T) []byte {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, 16, 16))
+	for y := 0; y < 16; y++ {
+		for x := 0; x < 16; x++ {
+			img.Set(x, y, color.RGBA{R: 0xE5, G: 0xA8, B: 0x23, A: 0xFF})
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
 
 func TestSetAppBundleIconDarwin(t *testing.T) {
 	dir := t.TempDir()
@@ -15,7 +34,7 @@ func TestSetAppBundleIconDarwin(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if ok := setAppBundleIconAt(bundle, logoDotMatrixPNG); !ok {
+	if ok := setAppBundleIconAt(bundle, testIconPNG(t)); !ok {
 		t.Fatal("expected NSWorkspace setIcon:forFile:options: to succeed")
 	}
 	iconFile := filepath.Join(bundle, "Icon\r")

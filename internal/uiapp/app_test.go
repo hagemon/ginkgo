@@ -1,4 +1,4 @@
-package main
+package uiapp
 
 import (
 	"os"
@@ -184,7 +184,7 @@ func TestNativeUIWorkflows(t *testing.T) {
 		t.Fatalf("expected caret at end (%d,%d), got (%d,%d)", wantEnd, wantEnd, s0, s1)
 	}
 
-	// Settings gear button opens Kero-style sidebar Settings modal (General + Appearance tabs).
+	// Settings gear button opens Kero-style sidebar Settings modal (General + Appearance + CLI tabs).
 	if err := tt.Click("设置"); err != nil {
 		t.Fatalf("failed to click settings button: %v", err)
 	}

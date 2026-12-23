@@ -1,10 +1,8 @@
 //go:build darwin && !ios
 
-package main
+package platform
 
-import (
-	"testing"
-)
+import "testing"
 
 func TestQuickLookFrameworkAvailableDarwin(t *testing.T) {
 	if !ensureQuickLookLoaded() {

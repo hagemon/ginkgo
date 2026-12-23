@@ -1,6 +1,6 @@
 //go:build darwin && !ios
 
-package main
+package platform
 
 import (
 	"os"
@@ -42,11 +42,11 @@ func appBundlePath() string {
 	return exe[:idx+4]
 }
 
-// setPlatformAppBundleIcon updates the macOS .app bundle icon via NSWorkspace
+// SetAppBundleIcon updates the macOS .app bundle icon via NSWorkspace
 // on the calling (main) thread so AppKit and NSAutoreleasePool stay thread-safe,
 // then nudges LaunchServices/Spotlight asynchronously.
 // Pass nil to remove any custom icon and restore the bundled AppIcon.icns.
-func setPlatformAppBundleIcon(pngData []byte) {
+func SetAppBundleIcon(pngData []byte) {
 	bundle := appBundlePath()
 	if bundle == "" {
 		return

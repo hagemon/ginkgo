@@ -1,6 +1,6 @@
 //go:build darwin && !ios
 
-package main
+package platform
 
 import (
 	"fmt"
@@ -58,10 +58,10 @@ func makeNSString(s string) objc.ID {
 	return id
 }
 
-// openPreviewFile opens a cached remote file in a clean native macOS Quick Look
+// OpenPreviewFile opens a cached remote file in a clean native macOS Quick Look
 // window using Quartz's QLPreviewView (no DEBUG label, no debug toolbar buttons).
 // Must be invoked on the main UI thread.
-func openPreviewFile(localPath, titlePrefix string) error {
+func OpenPreviewFile(localPath, titlePrefix string) error {
 	if !ensureQuickLookLoaded() {
 		return mygo.Shell.OpenPath(localPath)
 	}
