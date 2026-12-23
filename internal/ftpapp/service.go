@@ -228,6 +228,21 @@ func (s *Service) ZipLocal(parentDir string, paths []string, zipName string) (st
 	return zipLocal(parentDir, paths, zipName)
 }
 
+// CopyLocal copies one or more local files/folders into targetDir.
+func (s *Service) CopyLocal(paths []string, targetDir string) error {
+	return copyLocal(paths, targetDir)
+}
+
+// MoveLocal moves one or more local files/folders into targetDir.
+func (s *Service) MoveLocal(paths []string, targetDir string) error {
+	return moveLocal(paths, targetDir)
+}
+
+// CheckLocalTargetConflicts returns names of source items that already exist in targetDir.
+func (s *Service) CheckLocalTargetConflicts(paths []string, targetDir string) ([]string, error) {
+	return checkLocalTargetConflicts(paths, targetDir)
+}
+
 // CompleteRemoteDirs returns folder path completions for remote input on a connected session.
 func (s *Service) CompleteRemoteDirs(sessionID, input string, showHidden bool) []string {
 	sess := s.getSession(sessionID)
@@ -261,7 +276,7 @@ func (s *Service) CompleteRemoteDirs(sessionID, input string, showHidden bool) [
 		if !e.IsDir {
 			continue
 		}
-		if !wantHidden && strings.HasPrefix(e.Name, ".") {
+		if !wantHidden && IsHiddenFileName(e.Name) {
 			continue
 		}
 		if lowerPrefix != "" && !strings.HasPrefix(strings.ToLower(e.Name), lowerPrefix) {
@@ -331,6 +346,24 @@ func (s *Service) ZipRemote(ctx context.Context, sessionID, parentDir string, en
 		return "", errors.New("远端机器尚未连接")
 	}
 	return zipRemote(ctx, sess.client, parentDir, entries, zipName)
+}
+
+// CopyRemote copies one or more remote files/folders into targetDir on a connected session.
+func (s *Service) CopyRemote(ctx context.Context, sessionID string, entries []FileEntry, targetDir string) error {
+	sess := s.getSession(sessionID)
+	if sess == nil || sess.client == nil || sess.state.Status != StatusConnected {
+		return errors.New("远端机器尚未连接")
+	}
+	return copyRemote(ctx, sess.client, entries, targetDir)
+}
+
+// MoveRemote moves one or more remote files/folders into targetDir on a connected session.
+func (s *Service) MoveRemote(sessionID string, entries []FileEntry, targetDir string) error {
+	sess := s.getSession(sessionID)
+	if sess == nil || sess.client == nil || sess.state.Status != StatusConnected {
+		return errors.New("远端机器尚未连接")
+	}
+	return moveRemote(sess.client, entries, targetDir)
 }
 
 // PickLocalFolder opens the native OS directory picker dialog.

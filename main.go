@@ -40,9 +40,12 @@ func (a *appModel) view() {
 	a.attachContext(c)
 	bar := c.TitleBar()
 
-	// Global keyboard shortcuts: Cmd/Ctrl+B (toggle sidebar) & Cmd/Ctrl+Shift+G (edit path).
+	// Global keyboard shortcuts: Cmd/Ctrl+B, Cmd/Ctrl+Shift+G, and dual-pane Cmd/Ctrl+C/X/V.
 	ui.Shortcut(ui.Cmd, ui.KeyB, a.toggleSidebar)
 	ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyG, a.focusPathBar)
+	ui.Shortcut(ui.Cmd, ui.KeyC, a.shortcutCopy)
+	ui.Shortcut(ui.Cmd, ui.KeyX, a.shortcutCut)
+	ui.Shortcut(ui.Cmd, ui.KeyV, a.shortcutPaste)
 
 	progress := ui.AnimateTo(func() float32 {
 		if a.sidebarHidden.Get() {
@@ -122,10 +125,9 @@ func (a *appModel) view() {
 					s.BorderWidth(0, 0, 1, 0),
 					s.BorderColor(colDivider),
 					s.Dynamic(func() s.Attr {
-						tb := bar.Get()
 						right := float32(12)
-						if runtime.GOOS != "darwin" && tb.Right > 0 {
-							right = tb.Right + 8
+						if runtime.GOOS != "darwin" {
+							right = 8
 						}
 						return s.Padding(0, right, 0, chrome.Get().headerPad)
 					}),
@@ -177,6 +179,73 @@ func (a *appModel) view() {
 							s.Shrink(1),
 						)
 					})
+
+					// Kero-style compact window controls for Windows & Linux (aligned inside card header).
+					if runtime.GOOS != "darwin" {
+						ui.Spacer()
+						ui.Row().Style(s.Align(s.Center), s.Gap(2), s.Shrink(0)).Children(func() {
+							winCtrlBtn := s.Of(
+								s.Width(26),
+								s.Height(24),
+								s.Radius(6),
+								s.Align(s.Center),
+								s.Justify(s.Center),
+								s.TextColor(colTextMuted),
+								s.Cursor(s.CursorPointer),
+								s.Hover(s.Background(colRowHover), s.TextColor(colText)),
+								s.Pressed(s.Background(colRowPressed)),
+							)
+							winCloseBtn := s.Of(
+								s.Width(26),
+								s.Height(24),
+								s.Radius(6),
+								s.Align(s.Center),
+								s.Justify(s.Center),
+								s.TextColor(colTextMuted),
+								s.Cursor(s.CursorPointer),
+								s.Hover(s.Background(colDanger), s.TextColor(colWhite)),
+								s.Pressed(s.Background(colDanger), s.TextColor(colWhite), s.Opacity(0.88)),
+							)
+							iconButton(icWinMin, 12, a.trFn("win.minimize"), winCtrlBtn, func() {
+								a.mu.Lock()
+								w := a.win
+								a.mu.Unlock()
+								if w != nil {
+									w.Minimize()
+								}
+							})
+							ui.ButtonBase().Style(winCtrlBtn).
+								Label(func() string {
+									if a.winMaximized.Get() {
+										return a.tr("win.restore")
+									}
+									return a.tr("win.maximize")
+								}).
+								OnClick(func() {
+									a.mu.Lock()
+									w := a.win
+									a.mu.Unlock()
+									if w != nil {
+										w.ToggleMaximize()
+									}
+								}).
+								Children(func() {
+									ui.Show(
+										a.winMaximized,
+										func() { ui.Icon(icWinRestore).Style(s.Size(11, 11)) },
+										func() { ui.Icon(icWinMax).Style(s.Size(11, 11)) },
+									)
+								})
+							iconButton(icClose, 12, a.trFn("common.close"), winCloseBtn, func() {
+								a.mu.Lock()
+								w := a.win
+								a.mu.Unlock()
+								if w != nil {
+									w.Close()
+								}
+							})
+						})
+					}
 				})
 
 				// Dual-pane file browser.
@@ -254,16 +323,17 @@ func main() {
 			mygo.Theme.SetSource(mygo.ThemeSystem)
 		}
 		opts := mygo.WindowOptions{
-			Title:           "Ginkgo",
-			Width:           1180,
-			Height:          760,
-			MinWidth:        780,
-			MinHeight:       480,
-			TitleBarStyle:   mygo.TitleBarHidden,
-			TitleBarHeight:  headerH,
-			BackgroundColor: "light-dark(#eceef4, #141418)",
-			StateKey:        "main",
-			Content:         ui.View(app.view),
+			Title:             "Ginkgo",
+			Width:             1180,
+			Height:            760,
+			MinWidth:          780,
+			MinHeight:         480,
+			TitleBarStyle:     mygo.TitleBarHidden,
+			TitleBarHeight:    headerH,
+			HideWindowButtons: runtime.GOOS != "darwin",
+			BackgroundColor:   "light-dark(#eceef4, #141418)",
+			StateKey:          "main",
+			Content:           ui.View(app.view),
 		}
 		if runtime.GOOS == "darwin" {
 			opts.TitleBarStyle = mygo.TitleBarHiddenInset
@@ -272,6 +342,12 @@ func main() {
 		}
 		win := mygo.NewWindow(opts)
 		app.attachWindow(win)
+		if runtime.GOOS != "darwin" {
+			app.winMaximized.Set(win.IsMaximized())
+			win.OnMaximize(func() { app.post(func() { app.winMaximized.Set(true) }) })
+			win.OnUnmaximize(func() { app.post(func() { app.winMaximized.Set(false) }) })
+			win.OnRestore(func() { app.post(func() { app.winMaximized.Set(win.IsMaximized()) }) })
+		}
 		if iconName := app.appIcon.Peek(); iconName != "default" {
 			app.applySystemAppIcon(iconName, false)
 		}

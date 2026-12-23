@@ -21,6 +21,12 @@ func TestNativeUIWorkflows(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(localDir, ".secret"), []byte("hidden"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(localDir, "~$draft.docx"), []byte("lock"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(localDir, "~WRL0001.tmp"), []byte("tmp"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 
 	svc, err := ftpapp.NewService(ftpapp.ServiceOptions{ConfigDir: cfgDir})
 	if err != nil {
@@ -61,6 +67,12 @@ func TestNativeUIWorkflows(t *testing.T) {
 	}
 	if _, ok := tt.Find(".secret"); ok {
 		t.Fatal("expected hidden file .secret to be hidden by default")
+	}
+	if _, ok := tt.Find("~$draft.docx"); ok {
+		t.Fatal("expected Office lock file ~$draft.docx to be hidden by default")
+	}
+	if _, ok := tt.Find("~WRL0001.tmp"); ok {
+		t.Fatal("expected temp file ~WRL0001.tmp to be hidden by default")
 	}
 
 	// Clicking a file selects it; clicking blank space below it clears selection.
@@ -112,6 +124,12 @@ func TestNativeUIWorkflows(t *testing.T) {
 	tt.Frame()
 	if _, ok := tt.Find(".secret"); !ok {
 		t.Fatal("expected hidden file .secret to appear after enabling showHidden")
+	}
+	if _, ok := tt.Find("~$draft.docx"); !ok {
+		t.Fatal("expected ~$draft.docx to appear after enabling showHidden")
+	}
+	if _, ok := tt.Find("~WRL0001.tmp"); !ok {
+		t.Fatal("expected ~WRL0001.tmp to appear after enabling showHidden")
 	}
 
 	// Clicking '...' ('更多') on machine opens floating menu; clicking '删除' asks for confirmation.

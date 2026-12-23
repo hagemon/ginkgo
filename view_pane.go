@@ -146,11 +146,15 @@ func (a *appModel) filePaneView(p *paneState) {
 	}
 
 	handleDrop := func(d fileDrag, targetDir string) {
-		if d.Side == p.side || len(d.Paths) == 0 {
+		if len(d.Paths) == 0 {
 			return
 		}
 		if targetDir == "" {
 			targetDir = p.path.Peek()
+		}
+		if d.Side == p.side {
+			a.moveDraggedEntries(p.side, d.Paths, targetDir)
+			return
 		}
 		if isRemote {
 			a.startUpload(d.Paths, targetDir)
@@ -641,12 +645,13 @@ func (a *appModel) filePaneView(p *paneState) {
 								}
 							}
 						}).OnDragOver(func(d fileDrag, over bool) {
-							if d.Side == p.side {
+							par := p.parentPath.Peek()
+							if par == "" {
 								return
 							}
 							if over {
-								p.folderDrop.Set(p.parentPath.Peek())
-							} else if p.folderDrop.Peek() == p.parentPath.Peek() {
+								p.folderDrop.Set(par)
+							} else if p.folderDrop.Peek() == par {
 								p.folderDrop.Set("")
 							}
 						}).OnDrop(func(d fileDrag, _ ui.Point) {
@@ -681,6 +686,10 @@ func (a *appModel) filePaneView(p *paneState) {
 								p.clearSelection()
 							}
 						}).ContextMenu(func(m *ui.Menu) {
+							if a.canPastePeek() {
+								m.Item(a.trPeek("menu.paste")).OnClick(func() { a.pasteInto(p.side, p.path.Peek()) })
+								m.Separator()
+							}
 							m.Item(a.trPeek("menu.newFolder")).OnClick(func() { a.openMkdirModal(p.side) })
 							m.Item(a.trPeek("menu.refresh")).OnClick(refresh)
 						}).Children(func() {
@@ -714,6 +723,10 @@ func (a *appModel) filePaneView(p *paneState) {
 								}
 							}).
 							ContextMenu(func(m *ui.Menu) {
+								if a.canPastePeek() {
+									m.Item(a.trPeek("menu.paste")).OnClick(func() { a.pasteInto(p.side, p.path.Peek()) })
+									m.Separator()
+								}
 								m.Item(a.trPeek("menu.newFolder")).OnClick(func() { a.openMkdirModal(p.side) })
 								m.Item(a.trPeek("menu.refresh")).OnClick(refresh)
 							})
@@ -799,6 +812,21 @@ func (a *appModel) fileEntryRowView(
 ) {
 	isSelected := ui.NewMemo(func() bool { return p.selected.Has(entry.Path) })
 	isDropFolder := ui.NewMemo(func() bool { return entry.IsDir && p.folderDrop.Get() == entry.Path })
+	isCut := ui.NewMemo(func() bool {
+		clip := a.fileClip.Get()
+		if clip.mode != clipCut || clip.side != p.side {
+			return false
+		}
+		if p.side == sideRemote && clip.sessionID != a.activeSessionID.Get() {
+			return false
+		}
+		for _, e := range clip.entries {
+			if e.Path == entry.Path {
+				return true
+			}
+		}
+		return false
+	})
 	isPreviewLoading := ui.NewMemo(func() bool {
 		if p.side != sideRemote || entry.IsDir {
 			return false
@@ -814,6 +842,12 @@ func (a *appModel) fileEntryRowView(
 		s.Radius(6),
 		s.Align(s.Center),
 		s.BorderWidth(1),
+		s.Opacity(func() float32 {
+			if isCut.Get() {
+				return 0.52
+			}
+			return 1
+		}),
 		s.Dynamic(func() s.Attr {
 			if isDropFolder.Get() {
 				return s.Of(s.Background(colAccentSoft), s.BorderColor(colAccent))
@@ -854,9 +888,16 @@ func (a *appModel) fileEntryRowView(
 			if p.side == sideRemote && len(targets) == 1 && !targets[0].IsDir {
 				m.Item(a.trPeek("menu.preview")).OnClick(func() { a.previewRemoteFile(targets[0]) })
 			}
-			if p.side == sideLocal {
-				m.Item(a.trPeek("menu.copy")).OnClick(func() { a.copyLocalFiles(targets) })
+			m.Item(a.trPeek("menu.copy")).OnClick(func() { a.copyEntries(p.side, targets) })
+			m.Item(a.trPeek("menu.cut")).OnClick(func() { a.cutEntries(p.side, targets) })
+			if a.canPastePeek() {
+				pasteDir := p.path.Peek()
+				if len(targets) == 1 && targets[0].IsDir {
+					pasteDir = targets[0].Path
+				}
+				m.Item(a.trPeek("menu.paste")).OnClick(func() { a.pasteInto(p.side, pasteDir) })
 			}
+			m.Separator()
 			if len(targets) == 1 {
 				m.Item(a.trPeek("menu.rename")).OnClick(func() { a.openRenameModal(p.side, targets[0]) })
 			}
@@ -879,7 +920,7 @@ func (a *appModel) fileEntryRowView(
 
 	if entry.IsDir {
 		row.OnDragOver(func(d fileDrag, over bool) {
-			if d.Side == p.side {
+			if d.Side == p.side && slices.Contains(d.Paths, entry.Path) {
 				return
 			}
 			if over {
@@ -890,6 +931,9 @@ func (a *appModel) fileEntryRowView(
 		}).OnDrop(func(d fileDrag, _ ui.Point) {
 			p.dropOver.Set(false)
 			p.folderDrop.Set("")
+			if d.Side == p.side && slices.Contains(d.Paths, entry.Path) {
+				return
+			}
 			handleDrop(d, entry.Path)
 		})
 	}

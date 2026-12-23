@@ -187,7 +187,7 @@ func completeLocalDirs(input string, showHidden bool) []string {
 	var matches []string
 	for _, de := range dirEntries {
 		name := de.Name()
-		if !wantHidden && strings.HasPrefix(name, ".") {
+		if !wantHidden && IsHiddenFileName(name) {
 			continue
 		}
 		if lowerPrefix != "" && !strings.HasPrefix(strings.ToLower(name), lowerPrefix) {

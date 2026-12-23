@@ -40,6 +40,21 @@ type fileDrag struct {
 	Paths []string
 }
 
+type fileClipMode string
+
+const (
+	clipNone fileClipMode = ""
+	clipCopy fileClipMode = "copy"
+	clipCut  fileClipMode = "cut"
+)
+
+type fileClipState struct {
+	mode      fileClipMode
+	side      paneSide
+	sessionID string
+	entries   []ftpapp.FileEntry
+}
+
 type paneState struct {
 	side        paneSide
 	path        *ui.Signal[string]
@@ -93,7 +108,7 @@ func (p *paneState) sortedEntries() []ftpapp.FileEntry {
 
 	out := make([]ftpapp.FileEntry, 0, len(src))
 	for _, e := range src {
-		if !showHidden && strings.HasPrefix(e.Name, ".") {
+		if !showHidden && ftpapp.IsHiddenFileName(e.Name) {
 			continue
 		}
 		out = append(out, e)
@@ -146,6 +161,19 @@ func (p *paneState) toggleSort(key sortKey) {
 func (p *paneState) clearSelection() {
 	p.selected.Clear()
 	p.lastClick = -1
+}
+
+func (p *paneState) selectedEntries() []ftpapp.FileEntry {
+	if p.selected.PeekLen() == 0 {
+		return nil
+	}
+	var out []ftpapp.FileEntry
+	for _, e := range p.entries.Peek() {
+		if p.selected.PeekHas(e.Path) {
+			out = append(out, e)
+		}
+	}
+	return out
 }
 
 func (p *paneState) selectEntry(entryPath string, idx int, mods ui.Modifiers, visible []ftpapp.FileEntry) {
@@ -234,11 +262,13 @@ type appModel struct {
 	activeFolderByMachine *ui.Signal[map[string]string]
 
 	// Panes & layout
-	local       *paneState
-	remote      *paneState
-	activePane  *ui.Signal[paneSide]
-	hoveredPane paneSide
-	splitRatio  *ui.Signal[float32]
+	local        *paneState
+	remote       *paneState
+	activePane   *ui.Signal[paneSide]
+	hoveredPane  paneSide
+	splitRatio   *ui.Signal[float32]
+	winMaximized *ui.Signal[bool]
+	fileClip     *ui.Signal[fileClipState]
 
 	// Add/Edit Machine modal signals
 	machineModalOpen   *ui.Signal[bool]
@@ -301,6 +331,7 @@ type appModel struct {
 	zipRunning   *ui.Signal[bool]
 
 	copyFilesFn    func(paths ...string) error
+	readFilesFn    func() ([]string, error)
 	openPreviewFn  func(localPath, titlePrefix string) error
 	previewLoading *ui.Set[string]
 
@@ -361,6 +392,8 @@ func newAppModel(svc *ftpapp.Service) *appModel {
 		remote:                newPaneState(sideRemote),
 		activePane:            ui.NewSignal(sideLocal),
 		splitRatio:            ui.NewSignal(float32(0.5)),
+		winMaximized:          ui.NewSignal(false),
+		fileClip:              ui.NewSignalFunc(fileClipState{}, nil),
 
 		machineModalOpen:   ui.NewSignal(false),
 		machineModalEditID: ui.NewSignal(""),
@@ -414,6 +447,7 @@ func newAppModel(svc *ftpapp.Service) *appModel {
 		zipError:     ui.NewSignal(""),
 		zipRunning:   ui.NewSignal(false),
 		copyFilesFn:    mygo.Clipboard.WriteFiles,
+		readFilesFn:    mygo.Clipboard.ReadFiles,
 		openPreviewFn:  openPreviewFile,
 		previewLoading: ui.NewSet[string](),
 
@@ -1546,12 +1580,183 @@ func (a *appModel) submitMkdir() {
 	}()
 }
 
+func (a *appModel) confirmOverwrite(conflicts []string, action func()) {
+	a.openConfirm(
+		a.trPeek("confirm.overwriteTitle"),
+		a.formatConflictMessage(conflicts),
+		a.trPeek("confirm.overwriteBtn"),
+		false,
+		action,
+	)
+}
+
 func (a *appModel) copyLocalFiles(entries []ftpapp.FileEntry) {
+	a.copyEntries(sideLocal, entries)
+}
+
+func (a *appModel) anyModalOpen() bool {
+	return a.machineModalOpen.Peek() ||
+		a.folderModalOpen.Peek() ||
+		a.settingsOpen.Peek() ||
+		a.renameModalOpen.Peek() ||
+		a.mkdirModalOpen.Peek() ||
+		a.zipModalOpen.Peek() ||
+		a.confirmOpen.Peek()
+}
+
+func (a *appModel) canPastePeek() bool {
+	clip := a.fileClip.Peek()
+	if clip.mode != clipNone && len(clip.entries) > 0 {
+		return true
+	}
+	if a.readFilesFn != nil {
+		if paths, err := a.readFilesFn(); err == nil && len(paths) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *appModel) copyEntries(side paneSide, entries []ftpapp.FileEntry) {
 	if len(entries) == 0 {
 		return
 	}
-	paths := make([]string, 0, len(entries))
-	for _, e := range entries {
+	copied := slices.Clone(entries)
+	sid := ""
+	if side == sideRemote {
+		sid = a.activeSessionID.Peek()
+	}
+	a.fileClip.Set(fileClipState{
+		mode:      clipCopy,
+		side:      side,
+		sessionID: sid,
+		entries:   copied,
+	})
+	if side == sideLocal {
+		paths := make([]string, 0, len(copied))
+		for _, e := range copied {
+			if e.Path != "" {
+				paths = append(paths, e.Path)
+			}
+		}
+		if len(paths) > 0 {
+			fn := a.copyFilesFn
+			if fn == nil {
+				fn = mygo.Clipboard.WriteFiles
+			}
+			_ = fn(paths...)
+		}
+	}
+	if len(copied) == 1 {
+		a.toast(a.trPeek("toast.copied"))
+	} else {
+		a.toast(a.trfPeek("toast.copiedMany", len(copied)))
+	}
+}
+
+func (a *appModel) cutEntries(side paneSide, entries []ftpapp.FileEntry) {
+	if len(entries) == 0 {
+		return
+	}
+	copied := slices.Clone(entries)
+	sid := ""
+	if side == sideRemote {
+		sid = a.activeSessionID.Peek()
+	}
+	a.fileClip.Set(fileClipState{
+		mode:      clipCut,
+		side:      side,
+		sessionID: sid,
+		entries:   copied,
+	})
+	if len(copied) == 1 {
+		a.toast(a.trPeek("toast.cut"))
+	} else {
+		a.toast(a.trfPeek("toast.cutMany", len(copied)))
+	}
+}
+
+func (a *appModel) shortcutCopy() {
+	if a.anyModalOpen() || a.local.editingPath.Peek() || a.remote.editingPath.Peek() {
+		return
+	}
+	side := a.activePane.Peek()
+	if side == sideRemote {
+		if sel := a.remote.selectedEntries(); len(sel) > 0 {
+			a.copyEntries(sideRemote, sel)
+		}
+		return
+	}
+	if sel := a.local.selectedEntries(); len(sel) > 0 {
+		a.copyEntries(sideLocal, sel)
+	}
+}
+
+func (a *appModel) shortcutCut() {
+	if a.anyModalOpen() || a.local.editingPath.Peek() || a.remote.editingPath.Peek() {
+		return
+	}
+	side := a.activePane.Peek()
+	if side == sideRemote {
+		if sel := a.remote.selectedEntries(); len(sel) > 0 {
+			a.cutEntries(sideRemote, sel)
+		}
+		return
+	}
+	if sel := a.local.selectedEntries(); len(sel) > 0 {
+		a.cutEntries(sideLocal, sel)
+	}
+}
+
+func (a *appModel) shortcutPaste() {
+	if a.anyModalOpen() || a.local.editingPath.Peek() || a.remote.editingPath.Peek() {
+		return
+	}
+	side := a.activePane.Peek()
+	if side == sideRemote {
+		a.pasteInto(sideRemote, a.remote.path.Peek())
+		return
+	}
+	a.pasteInto(sideLocal, a.local.path.Peek())
+}
+
+func (a *appModel) pasteInto(targetSide paneSide, targetDir string) {
+	if targetDir == "" {
+		return
+	}
+	if targetSide == sideRemote && !a.remoteConnectedPeek() {
+		a.toast(a.trPeek("toast.connectFirst"))
+		return
+	}
+
+	clip := a.fileClip.Peek()
+	if clip.mode == clipNone || len(clip.entries) == 0 {
+		// Fall back to external OS file clipboard (e.g. copied in Finder/Explorer).
+		if a.readFilesFn != nil {
+			if paths, err := a.readFilesFn(); err == nil && len(paths) > 0 {
+				var ext []ftpapp.FileEntry
+				for _, p := range paths {
+					if st, serr := os.Stat(p); serr == nil {
+						ext = append(ext, ftpapp.FileEntry{
+							Name:  filepath.Base(p),
+							Path:  p,
+							IsDir: st.IsDir(),
+							Size:  st.Size(),
+						})
+					}
+				}
+				if len(ext) > 0 {
+					clip = fileClipState{mode: clipCopy, side: sideLocal, entries: ext}
+				}
+			}
+		}
+	}
+	if clip.mode == clipNone || len(clip.entries) == 0 {
+		return
+	}
+
+	paths := make([]string, 0, len(clip.entries))
+	for _, e := range clip.entries {
 		if e.Path != "" {
 			paths = append(paths, e.Path)
 		}
@@ -1559,19 +1764,172 @@ func (a *appModel) copyLocalFiles(entries []ftpapp.FileEntry) {
 	if len(paths) == 0 {
 		return
 	}
-	fn := a.copyFilesFn
-	if fn == nil {
-		fn = mygo.Clipboard.WriteFiles
-	}
-	if err := fn(paths...); err != nil {
-		a.toast(err.Error())
+
+	// Cross-pane paste -> transfer via upload/download queue.
+	if clip.side == sideLocal && targetSide == sideRemote {
+		a.startUpload(paths, targetDir)
+		if clip.mode == clipCut {
+			a.fileClip.Set(fileClipState{})
+		}
 		return
 	}
-	if len(paths) == 1 {
-		a.toast(a.trPeek("toast.copied"))
-	} else {
-		a.toast(a.trfPeek("toast.copiedMany", len(paths)))
+	if clip.side == sideRemote && targetSide == sideLocal {
+		a.startDownload(paths, targetDir)
+		if clip.mode == clipCut {
+			a.fileClip.Set(fileClipState{})
+		}
+		return
 	}
+
+	// Same-pane paste: Local -> Local.
+	if targetSide == sideLocal {
+		isCut := clip.mode == clipCut
+		execLocal := func() {
+			go func() {
+				var err error
+				if isCut {
+					err = a.svc.MoveLocal(paths, targetDir)
+				} else {
+					err = a.svc.CopyLocal(paths, targetDir)
+				}
+				a.post(func() {
+					if err != nil {
+						a.toast(a.trfPeek("toast.opFail", err.Error()))
+						return
+					}
+					if isCut {
+						a.fileClip.Set(fileClipState{})
+						a.toast(a.trPeek("toast.moved"))
+					} else {
+						a.toast(a.trPeek("toast.pasted"))
+					}
+					a.loadLocal(a.local.path.Peek())
+				})
+			}()
+		}
+		go func() {
+			conflicts, _ := a.svc.CheckLocalTargetConflicts(paths, targetDir)
+			a.post(func() {
+				if len(conflicts) > 0 {
+					a.confirmOverwrite(conflicts, execLocal)
+					return
+				}
+				execLocal()
+			})
+		}()
+		return
+	}
+
+	// Same-pane paste: Remote -> Remote.
+	sessionID := a.activeSessionID.Peek()
+	if sessionID == "" {
+		a.toast(a.trPeek("toast.connectFirst"))
+		return
+	}
+	isCut := clip.mode == clipCut
+	entries := slices.Clone(clip.entries)
+	go func() {
+		var err error
+		if isCut {
+			err = a.svc.MoveRemote(sessionID, entries, targetDir)
+		} else {
+			err = a.svc.CopyRemote(context.Background(), sessionID, entries, targetDir)
+		}
+		a.post(func() {
+			if err != nil {
+				a.toast(a.trfPeek("toast.opFail", err.Error()))
+				return
+			}
+			if isCut {
+				a.fileClip.Set(fileClipState{})
+				a.toast(a.trPeek("toast.moved"))
+			} else {
+				a.toast(a.trPeek("toast.pasted"))
+			}
+			if sid := a.activeSessionID.Peek(); sid != "" {
+				a.loadRemote(sid, a.remote.path.Peek())
+			}
+		})
+	}()
+}
+
+// moveDraggedEntries handles same-pane drag-and-drop onto a folder row or '..' parent row.
+func (a *appModel) moveDraggedEntries(side paneSide, rawPaths []string, targetDir string) {
+	if len(rawPaths) == 0 || targetDir == "" {
+		return
+	}
+	if side == sideLocal {
+		var filtered []string
+		for _, p := range rawPaths {
+			if p == targetDir || filepath.Dir(p) == targetDir {
+				continue
+			}
+			filtered = append(filtered, p)
+		}
+		if len(filtered) == 0 {
+			return
+		}
+		execMove := func() {
+			go func() {
+				err := a.svc.MoveLocal(filtered, targetDir)
+				a.post(func() {
+					if err != nil {
+						a.toast(a.trfPeek("toast.opFail", err.Error()))
+						return
+					}
+					a.toast(a.trPeek("toast.moved"))
+					a.loadLocal(a.local.path.Peek())
+				})
+			}()
+		}
+		go func() {
+			conflicts, _ := a.svc.CheckLocalTargetConflicts(filtered, targetDir)
+			a.post(func() {
+				if len(conflicts) > 0 {
+					a.confirmOverwrite(conflicts, execMove)
+					return
+				}
+				execMove()
+			})
+		}()
+		return
+	}
+
+	sessionID := a.activeSessionID.Peek()
+	if sessionID == "" || !a.remoteConnectedPeek() {
+		return
+	}
+	byPath := make(map[string]ftpapp.FileEntry)
+	for _, e := range a.remote.entries.Peek() {
+		byPath[e.Path] = e
+	}
+	var entries []ftpapp.FileEntry
+	for _, p := range rawPaths {
+		if p == targetDir {
+			continue
+		}
+		if e, ok := byPath[p]; ok {
+			entries = append(entries, e)
+		} else {
+			entries = append(entries, ftpapp.FileEntry{Name: filepath.Base(p), Path: p})
+		}
+	}
+	if len(entries) == 0 {
+		return
+	}
+	go func() {
+		err := a.svc.MoveRemote(sessionID, entries, targetDir)
+		a.post(func() {
+			if err != nil {
+				a.toast(a.trfPeek("toast.opFail", err.Error()))
+				return
+			}
+			a.toast(a.trPeek("toast.moved"))
+			if sid := a.activeSessionID.Peek(); sid != "" {
+				a.loadRemote(sid, a.remote.path.Peek())
+			}
+		})
+	}()
 }
 
 func (a *appModel) openZipModal(side paneSide, entries []ftpapp.FileEntry) {
