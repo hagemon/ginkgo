@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   release:
-    runs-on: macos-15
+    runs-on: macos-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -52,17 +52,40 @@ jobs:
         run: |
           set -euo pipefail
           TAG="${GITHUB_REF_NAME}"
-          NOTES=$(git tag -l --format='%(contents)' "${TAG}" | sed -e 's/[[:space:]]*$//')
+          NOTES_FILE="release-notes.md"
+
+          # 1. Prefer the matching section in CHANGELOG.md (preserves full Markdown headings reliably).
+          python3 - "$TAG" "$NOTES_FILE" <<'PY'
+          import os, re, sys
+          tag, out_path = sys.argv[1], sys.argv[2]
+          if not os.path.exists("CHANGELOG.md"):
+              sys.exit(0)
+          text = open("CHANGELOG.md", encoding="utf-8").read()
+          m = re.search(rf"(?m)^##\s+{re.escape(tag)}\s*$(.*?)(?=^##\s+|\Z)", text, re.S)
+          if m:
+              body = m.group(1).strip()
+              if body:
+                  open(out_path, "w", encoding="utf-8").write(body + "\n")
+          PY
+
+          # 2. Fallback to annotated tag message if no CHANGELOG.md section was found.
+          if [ ! -s "$NOTES_FILE" ]; then
+            git fetch origin "refs/tags/${TAG}:refs/tags/${TAG}" --force >/dev/null 2>&1 || true
+            TAG_TYPE=$(git cat-file -t "refs/tags/${TAG}" 2>/dev/null || true)
+            if [ "$TAG_TYPE" = "tag" ]; then
+              git for-each-ref --format='%(contents)' "refs/tags/${TAG}" | sed -e 's/[[:space:]]*$//' > "$NOTES_FILE"
+            fi
+          fi
 
           if gh release view "${TAG}" >/dev/null 2>&1; then
             gh release upload "${TAG}" release-assets/* --clobber
-            if [ -n "${NOTES}" ]; then
-              gh release edit "${TAG}" --notes "${NOTES}"
+            if [ -s "$NOTES_FILE" ]; then
+              gh release edit "${TAG}" --notes-file "$NOTES_FILE"
             fi
-          elif [ -n "${NOTES}" ]; then
+          elif [ -s "$NOTES_FILE" ]; then
             gh release create "${TAG}" release-assets/* \
               --title "Ginkgo ${TAG}" \
-              --notes "${NOTES}"
+              --notes-file "$NOTES_FILE"
           else
             gh release create "${TAG}" release-assets/* \
               --title "Ginkgo ${TAG}" \
