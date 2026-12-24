@@ -21,6 +21,7 @@ type memRemoteClient struct {
 	dirs    map[string]bool
 	files   map[string][]byte
 	closed  bool
+	pingErr error
 }
 
 func newMemRemoteClient(homeDir string) *memRemoteClient {
@@ -48,7 +49,7 @@ func (c *memRemoteClient) fork() *memRemoteClient {
 	}
 }
 
-func (c *memRemoteClient) HomeDir() string             { return c.homeDir }
+func (c *memRemoteClient) HomeDir() string               { return c.homeDir }
 func (c *memRemoteClient) ResolvePath(raw string) string { return resolveRemotePath(raw, c.homeDir) }
 
 func (c *memRemoteClient) List(raw string) (ListResult, error) {
@@ -169,7 +170,14 @@ func (c *memRemoteClient) Upload(ctx context.Context, remotePath string, src io.
 	return nil
 }
 
-func (c *memRemoteClient) Ping() error { return nil }
+func (c *memRemoteClient) Ping() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return errors.New("closed")
+	}
+	return c.pingErr
+}
 func (c *memRemoteClient) Close() error {
 	c.mu.Lock()
 	c.closed = true
@@ -553,5 +561,313 @@ func TestMultiRemoteConnectionsTransfersAndFileOps(t *testing.T) {
 	}
 	if !remoteZipNames["a.txt"] || !remoteZipNames["sub/b.txt"] {
 		t.Fatalf("missing expected entries in remote zip: %v", remoteZipNames)
+	}
+}
+
+func TestHealthProbeDetectsDisconnectAndReconnectsLastDir(t *testing.T) {
+	cfgDir := t.TempDir()
+	baseRemote := newMemRemoteClient("/home/alice")
+	baseRemote.dirs["/home/alice/projects"] = true
+	baseRemote.files["/home/alice/projects/app.go"] = []byte("package main")
+
+	var mu sync.Mutex
+	var currentClient *memRemoteClient
+	var dialFail bool
+	lostCh := make(chan ConnectionState, 4)
+
+	svc, err := NewService(ServiceOptions{
+		ConfigDir:     cfgDir,
+		ProbeInterval: 40 * time.Millisecond,
+		ProbeTimeout:  500 * time.Millisecond,
+		OnConnection: func(st ConnectionState) {
+			if st.Status == StatusLost {
+				select {
+				case lostCh <- st:
+				default:
+				}
+			}
+		},
+		Dial: func(_ context.Context, _ Machine) (RemoteClient, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			if dialFail {
+				return nil, errors.New("server still down")
+			}
+			c := baseRemote.fork()
+			currentClient = c
+			return c, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+
+	m, err := svc.AddMachine(AddMachineRequest{
+		Alias:      "prod",
+		Protocol:   ProtocolSFTP,
+		Host:       "10.0.0.9",
+		DefaultDir: "~",
+		FolderName: "主目录",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	folderID := m.Folders[0].ID
+
+	// Connect to preset '~', then navigate to a deeper subdirectory.
+	if _, err := svc.ConnectSession(context.Background(), m.ID, folderID, m.Folders[0].Path); err != nil {
+		t.Fatalf("initial connect failed: %v", err)
+	}
+	if _, err := svc.ListRemote(context.Background(), folderID, "/home/alice/projects"); err != nil {
+		t.Fatalf("ListRemote subdirectory failed: %v", err)
+	}
+
+	// Simulate server dropping idle connection; 40ms probe should emit StatusLost preserving '/home/alice/projects'.
+	mu.Lock()
+	c := currentClient
+	mu.Unlock()
+	c.mu.Lock()
+	c.pingErr = errors.New("connection reset by peer")
+	c.mu.Unlock()
+
+	select {
+	case st := <-lostCh:
+		if st.SessionID != folderID {
+			t.Fatalf("expected sessionID %q, got %q", folderID, st.SessionID)
+		}
+		if st.Status != StatusLost {
+			t.Fatalf("expected StatusLost, got %q", st.Status)
+		}
+		if st.CurrentPath != "/home/alice/projects" {
+			t.Fatalf("expected preserved CurrentPath '/home/alice/projects', got %q", st.CurrentPath)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for health probe to detect lost connection")
+	}
+
+	// Failed reconnect must preserve StatusLost and CurrentPath so user can retry.
+	mu.Lock()
+	dialFail = true
+	mu.Unlock()
+	if _, err := svc.ConnectSession(context.Background(), m.ID, folderID, "/home/alice/projects"); err == nil {
+		t.Fatal("expected reconnect to fail while server is down")
+	}
+	conns := svc.GetConnections()
+	if len(conns) != 1 || conns[0].Status != StatusLost || conns[0].CurrentPath != "/home/alice/projects" {
+		t.Fatalf("expected StatusLost at '/home/alice/projects' after failed reconnect, got %+v", conns)
+	}
+
+	// Server recovers -> reconnecting with empty or preserved path lands on '/home/alice/projects', NOT '~'.
+	mu.Lock()
+	dialFail = false
+	mu.Unlock()
+	res, err := svc.ConnectSession(context.Background(), m.ID, folderID, "")
+	if err != nil {
+		t.Fatalf("reconnect failed: %v", err)
+	}
+	if res.Connection.Status != StatusConnected {
+		t.Fatalf("expected StatusConnected after reconnect, got %q", res.Connection.Status)
+	}
+	if res.Listing.Path != "/home/alice/projects" {
+		t.Fatalf("expected reconnect to stay in '/home/alice/projects', got %q", res.Listing.Path)
+	}
+}
+
+func TestCloseActionPersistence(t *testing.T) {
+	cfgDir := t.TempDir()
+	svc, err := NewService(ServiceOptions{ConfigDir: cfgDir, ProbeInterval: -1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := svc.GetConfig().CloseAction; got != "quit" {
+		t.Fatalf("expected default CloseAction='quit', got %q", got)
+	}
+	if cfg, err := svc.SetCloseAction("tray"); err != nil || cfg.CloseAction != "tray" {
+		t.Fatalf("SetCloseAction('tray') failed: cfg=%+v err=%v", cfg, err)
+	}
+	svc.Close()
+
+	// Re-open store from disk and verify persistence.
+	svc2, err := NewService(ServiceOptions{ConfigDir: cfgDir, ProbeInterval: -1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc2.Close()
+	if got := svc2.GetConfig().CloseAction; got != "tray" {
+		t.Fatalf("expected persisted CloseAction='tray', got %q", got)
+	}
+	if cfg, err := svc2.SetCloseAction("invalid"); err != nil || cfg.CloseAction != "quit" {
+		t.Fatalf("expected invalid CloseAction to normalize to 'quit', got %q err=%v", cfg.CloseAction, err)
+	}
+}
+
+func TestNavigateToFilePathHighlightsExistingFile(t *testing.T) {
+	cfgDir := t.TempDir()
+	localDir := t.TempDir()
+	localFile := filepath.Join(localDir, "report.pdf")
+	if err := os.WriteFile(localFile, []byte("pdf"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	remote := newMemRemoteClient("/home/dev")
+	remote.files["/home/dev/docs/spec.md"] = []byte("# spec")
+
+	svc, err := NewService(ServiceOptions{
+		ConfigDir:     cfgDir,
+		ProbeInterval: -1,
+		Dial: func(_ context.Context, _ Machine) (RemoteClient, error) {
+			return remote.fork(), nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+
+	// Local existing file -> jumps to parent folder and highlights the file.
+	lres, err := svc.ListLocal(localFile)
+	if err != nil {
+		t.Fatalf("ListLocal(file) failed: %v", err)
+	}
+	if lres.Path != localDir || lres.HighlightPath != localFile {
+		t.Fatalf("expected local Path=%q HighlightPath=%q, got Path=%q HighlightPath=%q", localDir, localFile, lres.Path, lres.HighlightPath)
+	}
+
+	// Local non-existent path -> jumps to nearest existing ancestor with no highlight.
+	lmissing, err := svc.ListLocal(filepath.Join(localDir, "missing.txt"))
+	if err != nil {
+		t.Fatalf("ListLocal(missing) failed: %v", err)
+	}
+	if lmissing.Path != localDir || lmissing.HighlightPath != "" {
+		t.Fatalf("expected local fallback Path=%q with empty HighlightPath, got Path=%q HighlightPath=%q", localDir, lmissing.Path, lmissing.HighlightPath)
+	}
+
+	// Remote existing file -> jumps to parent folder and highlights the file.
+	m, err := svc.AddMachine(AddMachineRequest{
+		Alias:      "srv",
+		Protocol:   ProtocolSFTP,
+		Host:       "10.0.0.1",
+		DefaultDir: "~",
+		FolderName: "主目录",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fid := m.Folders[0].ID
+	if _, err := svc.ConnectSession(context.Background(), m.ID, fid, "~"); err != nil {
+		t.Fatal(err)
+	}
+	rres, err := svc.ListRemote(context.Background(), fid, "/home/dev/docs/spec.md")
+	if err != nil {
+		t.Fatalf("ListRemote(file) failed: %v", err)
+	}
+	if rres.Path != "/home/dev/docs" || rres.HighlightPath != "/home/dev/docs/spec.md" {
+		t.Fatalf("expected remote Path='/home/dev/docs' HighlightPath='/home/dev/docs/spec.md', got Path=%q HighlightPath=%q", rres.Path, rres.HighlightPath)
+	}
+
+	// Remote non-existent file -> jumps to parent folder with empty HighlightPath.
+	rmissing, err := svc.ListRemote(context.Background(), fid, "/home/dev/docs/nope.md")
+	if err != nil {
+		t.Fatalf("ListRemote(missing) failed: %v", err)
+	}
+	if rmissing.Path != "/home/dev/docs" || rmissing.HighlightPath != "" {
+		t.Fatalf("expected remote fallback Path='/home/dev/docs' with empty HighlightPath, got Path=%q HighlightPath=%q", rmissing.Path, rmissing.HighlightPath)
+	}
+}
+
+type blockingTransferClient struct {
+	*memRemoteClient
+	started   chan struct{}
+	unblocked chan struct{}
+}
+
+func (c *blockingTransferClient) Upload(ctx context.Context, _ string, _ io.Reader) error {
+	select {
+	case c.started <- struct{}{}:
+	default:
+	}
+	<-ctx.Done()
+	close(c.unblocked)
+	return ctx.Err()
+}
+
+func TestCancelRunningTransferImmediateAndClean(t *testing.T) {
+	cfgDir := t.TempDir()
+	localDir := t.TempDir()
+	bigFile := filepath.Join(localDir, "video.mp4")
+	if err := os.WriteFile(bigFile, bytes.Repeat([]byte("a"), 4096), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	bc := &blockingTransferClient{
+		memRemoteClient: newMemRemoteClient("/home/dev"),
+		started:         make(chan struct{}, 1),
+		unblocked:       make(chan struct{}),
+	}
+	canceledCh := make(chan TransferTask, 4)
+
+	svc, err := NewService(ServiceOptions{
+		ConfigDir:     cfgDir,
+		ProbeInterval: -1,
+		OnTransfer: func(task TransferTask) {
+			if task.Status == TransferCanceled {
+				select {
+				case canceledCh <- task:
+				default:
+				}
+			}
+		},
+		Dial: func(_ context.Context, _ Machine) (RemoteClient, error) {
+			return bc, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+
+	m, err := svc.AddMachine(AddMachineRequest{
+		Alias:      "srv",
+		Protocol:   ProtocolSFTP,
+		Host:       "10.0.0.1",
+		DefaultDir: "~",
+		FolderName: "主目录",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fid := m.Folders[0].ID
+	if _, err := svc.ConnectSession(context.Background(), m.ID, fid, "~"); err != nil {
+		t.Fatal(err)
+	}
+
+	tasks, err := svc.StartUpload(fid, []string{bigFile}, "/home/dev")
+	if err != nil || len(tasks) != 1 {
+		t.Fatalf("StartUpload failed: tasks=%v err=%v", tasks, err)
+	}
+	select {
+	case <-bc.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for upload to start")
+	}
+
+	if err := svc.CancelTransfer(tasks[0].ID); err != nil {
+		t.Fatalf("CancelTransfer failed: %v", err)
+	}
+
+	select {
+	case st := <-canceledCh:
+		if st.ID != tasks[0].ID || st.Status != TransferCanceled {
+			t.Fatalf("unexpected canceled task: %+v", st)
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("expected immediate TransferCanceled event after CancelTransfer")
+	}
+
+	select {
+	case <-bc.unblocked:
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected blocked Upload ctx to be canceled")
 	}
 }

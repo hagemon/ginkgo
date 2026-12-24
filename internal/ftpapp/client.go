@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jlaffaye/ftp"
@@ -88,11 +89,16 @@ type ftpClient struct {
 	useTLS  bool
 	homeDir string
 
-	mu   sync.Mutex
-	conn *ftp.ServerConn
+	mu           sync.Mutex
+	conn         *ftp.ServerConn
+	activeShared atomic.Int32
 }
 
 func openFTPConn(ctx context.Context, m Machine, useTLS bool) (*ftp.ServerConn, error) {
+	return openFTPConnWithDial(ctx, m, useTLS, nil)
+}
+
+func openFTPConnWithDial(ctx context.Context, m Machine, useTLS bool, dialFn func(network, address string) (net.Conn, error)) (*ftp.ServerConn, error) {
 	port := m.Port
 	if port <= 0 {
 		port = 21
@@ -101,6 +107,9 @@ func openFTPConn(ctx context.Context, m Machine, useTLS bool) (*ftp.ServerConn, 
 	opts := []ftp.DialOption{
 		ftp.DialWithContext(ctx),
 		ftp.DialWithTimeout(12 * time.Second),
+	}
+	if dialFn != nil {
+		opts = append(opts, ftp.DialWithDialFunc(dialFn))
 	}
 	if useTLS {
 		opts = append(opts, ftp.DialWithExplicitTLS(&tls.Config{
@@ -125,6 +134,46 @@ func openFTPConn(ctx context.Context, m Machine, useTLS bool) (*ftp.ServerConn, 
 		return nil, fmt.Errorf("登录失败: %w", err)
 	}
 	return conn, nil
+}
+
+// openFTPConnTracked opens a dedicated FTP connection whose underlying control
+// and data sockets can be forcefully closed immediately when a transfer is canceled.
+func openFTPConnTracked(ctx context.Context, m Machine, useTLS bool) (*ftp.ServerConn, func(), error) {
+	var mu sync.Mutex
+	var conns []net.Conn
+	var aborted bool
+	abortAll := func() {
+		mu.Lock()
+		aborted = true
+		list := conns
+		conns = nil
+		mu.Unlock()
+		for _, nc := range list {
+			_ = nc.Close()
+		}
+	}
+	dialFn := func(network, address string) (net.Conn, error) {
+		d := &net.Dialer{Timeout: 12 * time.Second}
+		nc, err := d.DialContext(ctx, network, address)
+		if err != nil {
+			return nil, err
+		}
+		mu.Lock()
+		if aborted {
+			mu.Unlock()
+			_ = nc.Close()
+			return nil, context.Canceled
+		}
+		conns = append(conns, nc)
+		mu.Unlock()
+		return nc, nil
+	}
+	conn, err := openFTPConnWithDial(ctx, m, useTLS, dialFn)
+	if err != nil {
+		abortAll()
+		return nil, nil, err
+	}
+	return conn, abortAll, nil
 }
 
 func dialFTP(ctx context.Context, m Machine, useTLS bool) (*ftpClient, error) {
@@ -172,6 +221,15 @@ func (c *ftpClient) List(raw string) (ListResult, error) {
 		rawEntries, err = c.conn.List("")
 		if err != nil {
 			return ListResult{}, fmt.Errorf("读取目录 %s 失败: %w", resolved, err)
+		}
+	} else if len(rawEntries) == 1 && rawEntries[0] != nil && rawEntries[0].Type != ftp.EntryTypeFolder {
+		// Many FTP servers return a 1-line listing for LIST <file> instead of an error.
+		// Verify whether resolved is actually a directory via ChangeDir.
+		name := rawEntries[0].Name
+		if name == resolved || name == path.Base(resolved) {
+			if cdErr := c.conn.ChangeDir(resolved); cdErr != nil {
+				return ListResult{}, fmt.Errorf("%s 不是目录", resolved)
+			}
 		}
 	}
 
@@ -301,9 +359,12 @@ func (c *ftpClient) Download(ctx context.Context, remotePath string, dst io.Writ
 	resolved := c.ResolvePath(remotePath)
 
 	// Open a dedicated connection so transfers never block directory browsing.
-	conn, err := openFTPConn(ctx, c.machine, c.useTLS)
+	conn, abortAll, err := openFTPConnTracked(ctx, c.machine, c.useTLS)
 	useShared := false
 	if err != nil {
+		if ctx.Err() != nil {
+			return 0, ctx.Err()
+		}
 		// Fall back to shared connection if server enforces single-session limit.
 		c.mu.Lock()
 		defer c.mu.Unlock()
@@ -312,25 +373,36 @@ func (c *ftpClient) Download(ctx context.Context, remotePath string, dst io.Writ
 		}
 		conn = c.conn
 		useShared = true
+		c.activeShared.Add(1)
+		defer c.activeShared.Add(-1)
 	} else {
-		defer func() { _ = conn.Quit() }()
+		defer func() {
+			if ctx.Err() == nil {
+				_ = conn.Quit()
+			}
+			abortAll()
+		}()
 	}
 
 	resp, err := conn.Retr(resolved)
 	if err != nil {
+		if ctx.Err() != nil {
+			return 0, ctx.Err()
+		}
 		return 0, fmt.Errorf("下载 %s 失败: %w", resolved, err)
 	}
 	defer resp.Close()
 
-	// Cancel reading immediately if ctx is canceled.
+	// Abort both data and control sockets immediately if ctx is canceled.
 	done := make(chan struct{})
 	defer close(done)
 	go func() {
 		select {
 		case <-ctx.Done():
-			_ = resp.Close()
 			if !useShared {
-				_ = conn.Quit()
+				abortAll()
+			} else {
+				_ = resp.Close()
 			}
 		case <-done:
 		}
@@ -342,9 +414,12 @@ func (c *ftpClient) Download(ctx context.Context, remotePath string, dst io.Writ
 func (c *ftpClient) Upload(ctx context.Context, remotePath string, src io.Reader) error {
 	resolved := c.ResolvePath(remotePath)
 
-	conn, err := openFTPConn(ctx, c.machine, c.useTLS)
+	conn, abortAll, err := openFTPConnTracked(ctx, c.machine, c.useTLS)
 	useShared := false
 	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		if c.conn == nil {
@@ -352,8 +427,15 @@ func (c *ftpClient) Upload(ctx context.Context, remotePath string, src io.Reader
 		}
 		conn = c.conn
 		useShared = true
+		c.activeShared.Add(1)
+		defer c.activeShared.Add(-1)
 	} else {
-		defer func() { _ = conn.Quit() }()
+		defer func() {
+			if ctx.Err() == nil {
+				_ = conn.Quit()
+			}
+			abortAll()
+		}()
 	}
 
 	if dir := path.Dir(resolved); dir != "/" && dir != "." {
@@ -366,7 +448,7 @@ func (c *ftpClient) Upload(ctx context.Context, remotePath string, src io.Reader
 		select {
 		case <-ctx.Done():
 			if !useShared {
-				_ = conn.Quit()
+				abortAll()
 			}
 		case <-done:
 		}
@@ -382,6 +464,9 @@ func (c *ftpClient) Upload(ctx context.Context, remotePath string, src io.Reader
 }
 
 func (c *ftpClient) Ping() error {
+	if c.activeShared.Load() > 0 {
+		return nil
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.conn == nil {
@@ -404,9 +489,11 @@ func (c *ftpClient) Close() error {
 // --- SFTP client ---
 
 type sftpClient struct {
-	sshConn *ssh.Client
-	client  *sftp.Client
-	homeDir string
+	sshConn   *ssh.Client
+	client    *sftp.Client
+	homeDir   string
+	closeOnce sync.Once
+	closeErr  error
 }
 
 func dialSFTP(ctx context.Context, m Machine) (*sftpClient, error) {
@@ -618,6 +705,18 @@ func (c *sftpClient) Download(ctx context.Context, remotePath string, dst io.Wri
 		return 0, fmt.Errorf("打开远端文件 %s 失败: %w", resolved, err)
 	}
 	defer src.Close()
+
+	// Close the SFTP file handle immediately on cancel so an in-flight Read unblocks.
+	done := make(chan struct{})
+	defer close(done)
+	go func() {
+		select {
+		case <-ctx.Done():
+			_ = src.Close()
+		case <-done:
+		}
+	}()
+
 	return copyWithProgress(ctx, dst, src, onProgress)
 }
 
@@ -632,13 +731,30 @@ func (c *sftpClient) Upload(ctx context.Context, remotePath string, src io.Reade
 	if err != nil {
 		return fmt.Errorf("创建远端文件 %s 失败: %w", resolved, err)
 	}
+
+	// Close the SFTP file handle immediately on cancel so an in-flight Write unblocks.
+	done := make(chan struct{})
+	go func() {
+		select {
+		case <-ctx.Done():
+			_ = dst.Close()
+		case <-done:
+		}
+	}()
+
 	_, copyErr := copyWithProgress(ctx, dst, src, nil)
+	close(done)
 	closeErr := dst.Close()
 	if copyErr != nil {
 		if ctx.Err() != nil {
 			_ = c.client.Remove(resolved)
+			return ctx.Err()
 		}
 		return copyErr
+	}
+	if ctx.Err() != nil {
+		_ = c.client.Remove(resolved)
+		return ctx.Err()
 	}
 	return closeErr
 }
@@ -649,12 +765,16 @@ func (c *sftpClient) Ping() error {
 }
 
 func (c *sftpClient) Close() error {
-	err1 := c.client.Close()
-	err2 := c.sshConn.Close()
-	if err1 != nil {
-		return err1
-	}
-	return err2
+	c.closeOnce.Do(func() {
+		err1 := c.client.Close()
+		err2 := c.sshConn.Close()
+		if err1 != nil {
+			c.closeErr = err1
+		} else {
+			c.closeErr = err2
+		}
+	})
+	return c.closeErr
 }
 
 func copyWithProgress(ctx context.Context, dst io.Writer, src io.Reader, onProgress func(written int64)) (int64, error) {

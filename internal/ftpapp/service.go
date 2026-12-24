@@ -10,13 +10,20 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/egoist/mygo"
 )
 
+const (
+	defaultProbeInterval = 10 * time.Second
+	defaultProbeTimeout  = 6 * time.Second
+)
+
 type activeSession struct {
-	client RemoteClient
-	state  ConnectionState
+	client  RemoteClient
+	state   ConnectionState
+	probing bool
 }
 
 // Service exposes all Ginkgo FTP operations to the MyGo web frontend.
@@ -31,16 +38,23 @@ type Service struct {
 	previewDir   string
 	previewCache map[string]previewCacheEntry
 
+	probeInterval time.Duration
+	probeTimeout  time.Duration
+	stopCh        chan struct{}
+	closeOnce     sync.Once
+
 	onConnection func(ConnectionState)
 	dial         func(context.Context, Machine) (RemoteClient, error)
 }
 
 // ServiceOptions configures Service callbacks and persistence directory.
 type ServiceOptions struct {
-	ConfigDir    string
-	OnConnection func(ConnectionState)
-	OnTransfer   func(TransferTask)
-	Dial         func(context.Context, Machine) (RemoteClient, error)
+	ConfigDir     string
+	OnConnection  func(ConnectionState)
+	OnTransfer    func(TransferTask)
+	Dial          func(context.Context, Machine) (RemoteClient, error)
+	ProbeInterval time.Duration // defaults to 10s when 0; negative disables periodic probing
+	ProbeTimeout  time.Duration // defaults to 6s when <= 0
 }
 
 // NewService initializes config storage, connection pooling, and transfer engine.
@@ -53,18 +67,35 @@ func NewService(opts ServiceOptions) (*Service, error) {
 	if dialFn == nil {
 		dialFn = dialRemote
 	}
+	probeInterval := opts.ProbeInterval
+	if probeInterval == 0 {
+		probeInterval = defaultProbeInterval
+	}
+	probeTimeout := opts.ProbeTimeout
+	if probeTimeout <= 0 {
+		probeTimeout = defaultProbeTimeout
+	}
 	s := &Service{
-		store:        store,
-		sessions:     make(map[string]*activeSession),
-		onConnection: opts.OnConnection,
-		dial:         dialFn,
+		store:         store,
+		sessions:      make(map[string]*activeSession),
+		probeInterval: probeInterval,
+		probeTimeout:  probeTimeout,
+		stopCh:        make(chan struct{}),
+		onConnection:  opts.OnConnection,
+		dial:          dialFn,
 	}
 	s.transfers = newTransferManager(3, opts.OnTransfer, s.lookupPreviewCache)
+	if s.probeInterval > 0 {
+		go s.healthMonitorLoop()
+	}
 	return s, nil
 }
 
 // Close terminates all active remote connections, ongoing transfers, and preview temp files.
 func (s *Service) Close() {
+	s.closeOnce.Do(func() {
+		close(s.stopCh)
+	})
 	s.transfers.cancelAll()
 	s.mu.Lock()
 	sessions := s.sessions
@@ -109,6 +140,11 @@ func (s *Service) SetAppearance(theme, language string) (AppConfig, error) {
 // SetAppIcon persists the selected app icon ("default"|"dotmatrix").
 func (s *Service) SetAppIcon(icon string) (AppConfig, error) {
 	return s.store.setAppIcon(icon)
+}
+
+// SetCloseAction persists the window close behavior ("quit"|"tray").
+func (s *Service) SetCloseAction(action string) (AppConfig, error) {
+	return s.store.setCloseAction(action)
 }
 
 // SetGitHubRepo updates the GitHub repository (owner/repo) used for update checks.
@@ -308,7 +344,11 @@ func (s *Service) RenameRemote(sessionID, oldPath, newName string) error {
 	if from == to {
 		return nil
 	}
-	return sess.client.Rename(from, to)
+	if err := sess.client.Rename(from, to); err != nil {
+		go s.probeSession(sessionID)
+		return err
+	}
+	return nil
 }
 
 // DeleteRemote deletes one or more remote files or directories on a connected session.
@@ -319,6 +359,7 @@ func (s *Service) DeleteRemote(sessionID string, entries []FileEntry) error {
 	}
 	for _, e := range entries {
 		if err := sess.client.Delete(e.Path, e.IsDir); err != nil {
+			go s.probeSession(sessionID)
 			return err
 		}
 	}
@@ -336,7 +377,11 @@ func (s *Service) CreateRemoteDir(sessionID, parentDir, name string) error {
 		return errors.New("远端机器尚未连接")
 	}
 	target := path.Join(sess.client.ResolvePath(parentDir), cleanName)
-	return sess.client.MkdirAll(target)
+	if err := sess.client.MkdirAll(target); err != nil {
+		go s.probeSession(sessionID)
+		return err
+	}
+	return nil
 }
 
 // ZipRemote compresses one or more remote files/folders into a .zip archive in parentDir.
@@ -345,7 +390,11 @@ func (s *Service) ZipRemote(ctx context.Context, sessionID, parentDir string, en
 	if sess == nil || sess.client == nil || sess.state.Status != StatusConnected {
 		return "", errors.New("远端机器尚未连接")
 	}
-	return zipRemote(ctx, sess.client, parentDir, entries, zipName)
+	created, err := zipRemote(ctx, sess.client, parentDir, entries, zipName)
+	if err != nil {
+		go s.probeSession(sessionID)
+	}
+	return created, err
 }
 
 // CopyRemote copies one or more remote files/folders into targetDir on a connected session.
@@ -354,7 +403,11 @@ func (s *Service) CopyRemote(ctx context.Context, sessionID string, entries []Fi
 	if sess == nil || sess.client == nil || sess.state.Status != StatusConnected {
 		return errors.New("远端机器尚未连接")
 	}
-	return copyRemote(ctx, sess.client, entries, targetDir)
+	if err := copyRemote(ctx, sess.client, entries, targetDir); err != nil {
+		go s.probeSession(sessionID)
+		return err
+	}
+	return nil
 }
 
 // MoveRemote moves one or more remote files/folders into targetDir on a connected session.
@@ -363,7 +416,11 @@ func (s *Service) MoveRemote(sessionID string, entries []FileEntry, targetDir st
 	if sess == nil || sess.client == nil || sess.state.Status != StatusConnected {
 		return errors.New("远端机器尚未连接")
 	}
-	return moveRemote(sess.client, entries, targetDir)
+	if err := moveRemote(sess.client, entries, targetDir); err != nil {
+		go s.probeSession(sessionID)
+		return err
+	}
+	return nil
 }
 
 // PickLocalFolder opens the native OS directory picker dialog.
@@ -408,38 +465,65 @@ func (s *Service) ConnectSession(ctx context.Context, machineID, sessionID, targ
 		return ConnectResult{}, errors.New("未找到对应机器")
 	}
 
-	if targetPath == "" && len(m.Folders) > 0 {
-		targetPath = m.Folders[0].Path
+	var prevPath, prevHome string
+	var wasPreviouslyActive bool
+	prev := s.getSession(sessionID)
+	if prev != nil {
+		prevPath = prev.state.CurrentPath
+		prevHome = prev.state.HomeDir
+		if prev.state.Status == StatusConnected || prev.state.Status == StatusLost {
+			wasPreviouslyActive = true
+		}
+	}
+
+	if targetPath == "" {
+		if prevPath != "" {
+			targetPath = prevPath
+		} else if len(m.Folders) > 0 {
+			targetPath = m.Folders[0].Path
+		}
 	}
 
 	// Reuse active connection if still healthy.
-	if sess := s.getSession(sessionID); sess != nil && sess.client != nil && sess.state.Status == StatusConnected {
-		listing, err := sess.client.List(targetPath)
+	if prev != nil && prev.client != nil && prev.state.Status == StatusConnected {
+		listing, err := listRemoteWithHighlight(prev.client, targetPath)
 		if err == nil {
 			state := s.updateSessionPath(sessionID, listing.Path)
 			return ConnectResult{Connection: state, Listing: listing}, nil
 		}
-		_ = sess.client.Close()
+		_ = prev.client.Close()
+	}
+	failPath := prevPath
+	if failPath == "" {
+		failPath = targetPath
+	}
+	failStatus := StatusError
+	if wasPreviouslyActive {
+		failStatus = StatusLost
 	}
 
 	s.setSessionState(sessionID, nil, ConnectionState{
-		SessionID: sessionID,
-		MachineID: machineID,
-		Status:    StatusConnecting,
+		SessionID:   sessionID,
+		MachineID:   machineID,
+		Status:      StatusConnecting,
+		CurrentPath: failPath,
+		HomeDir:     prevHome,
 	})
 
 	client, err := s.dial(ctx, m)
 	if err != nil {
 		s.setSessionState(sessionID, nil, ConnectionState{
-			SessionID: sessionID,
-			MachineID: machineID,
-			Status:    StatusError,
-			Error:     err.Error(),
+			SessionID:   sessionID,
+			MachineID:   machineID,
+			Status:      failStatus,
+			CurrentPath: failPath,
+			HomeDir:     prevHome,
+			Error:       err.Error(),
 		})
 		return ConnectResult{}, err
 	}
 
-	listing, listErr := client.List(targetPath)
+	listing, listErr := listRemoteWithHighlight(client, targetPath)
 	if listErr != nil {
 		if homeList, homeErr := client.List(client.HomeDir()); homeErr == nil {
 			state := ConnectionState{
@@ -454,10 +538,12 @@ func (s *Service) ConnectSession(ctx context.Context, machineID, sessionID, targ
 		}
 		_ = client.Close()
 		s.setSessionState(sessionID, nil, ConnectionState{
-			SessionID: sessionID,
-			MachineID: machineID,
-			Status:    StatusError,
-			Error:     listErr.Error(),
+			SessionID:   sessionID,
+			MachineID:   machineID,
+			Status:      failStatus,
+			CurrentPath: failPath,
+			HomeDir:     prevHome,
+			Error:       listErr.Error(),
 		})
 		return ConnectResult{}, listErr
 	}
@@ -535,7 +621,7 @@ func (s *Service) ListRemote(ctx context.Context, sessionID, dir string) (ListRe
 		return res.Listing, nil
 	}
 
-	listing, err := sess.client.List(dir)
+	listing, err := listRemoteWithHighlight(sess.client, dir)
 	if err != nil {
 		if pingErr := sess.client.Ping(); pingErr != nil {
 			res, connErr := s.ConnectSession(ctx, sess.state.MachineID, sessionID, dir)
@@ -544,22 +630,44 @@ func (s *Service) ListRemote(ctx context.Context, sessionID, dir string) (ListRe
 			}
 			return res.Listing, nil
 		}
-		cur := sess.client.ResolvePath(dir)
-		for {
-			parent := path.Dir(cur)
-			if parent == cur {
-				break
-			}
-			cur = parent
-			if fallback, ferr := sess.client.List(cur); ferr == nil {
-				s.updateSessionPath(sessionID, fallback.Path)
-				return fallback, nil
-			}
-		}
 		return ListResult{}, err
 	}
 	s.updateSessionPath(sessionID, listing.Path)
 	return listing, nil
+}
+
+func listRemoteWithHighlight(client RemoteClient, raw string) (ListResult, error) {
+	listing, err := client.List(raw)
+	if err == nil {
+		return listing, nil
+	}
+	if pingErr := client.Ping(); pingErr != nil {
+		return ListResult{}, err
+	}
+	resolvedTarget := client.ResolvePath(raw)
+	directParent := path.Dir(resolvedTarget)
+	cur := resolvedTarget
+	for {
+		parent := path.Dir(cur)
+		if parent == cur {
+			break
+		}
+		cur = parent
+		if fallback, ferr := client.List(cur); ferr == nil {
+			// If the typed path is an existing file directly inside this parent folder,
+			// mark it for highlight in the UI.
+			if cur == directParent {
+				for _, e := range fallback.Entries {
+					if !e.IsDir && e.Path == resolvedTarget {
+						fallback.HighlightPath = e.Path
+						break
+					}
+				}
+			}
+			return fallback, nil
+		}
+	}
+	return ListResult{}, err
 }
 
 // GetConnections returns the live state of all tracked connections.
@@ -617,6 +725,7 @@ func (s *Service) CheckUploadConflicts(sessionID string, localPaths []string, re
 	}
 	listing, err := sess.client.List(remoteDir)
 	if err != nil {
+		go s.probeSession(sessionID)
 		return nil, err
 	}
 	existing := make(map[string]bool, len(listing.Entries))
@@ -666,7 +775,7 @@ func (s *Service) StartUpload(sessionID string, localPaths []string, remoteDir s
 	if !ok {
 		return nil, errors.New("未找到对应机器")
 	}
-	return s.transfers.enqueueUpload(m, sess.client, localPaths, remoteDir)
+	return s.transfers.enqueueUpload(sessionID, m, sess.client, localPaths, remoteDir)
 }
 
 // StartDownload queues one or more remote files/folders to download to a local directory.
@@ -679,7 +788,7 @@ func (s *Service) StartDownload(sessionID string, remotePaths []string, localDir
 	if !ok {
 		return nil, errors.New("未找到对应机器")
 	}
-	return s.transfers.enqueueDownload(m, sess.client, remotePaths, localDir)
+	return s.transfers.enqueueDownload(sessionID, m, sess.client, remotePaths, localDir)
 }
 
 // CancelTransfer cancels an active or queued transfer task.
@@ -740,4 +849,96 @@ func (s *Service) emitConnection(state ConnectionState) {
 	if s.onConnection != nil {
 		s.onConnection(state)
 	}
+}
+
+func (s *Service) healthMonitorLoop() {
+	ticker := time.NewTicker(s.probeInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-s.stopCh:
+			return
+		case <-ticker.C:
+			s.ProbeSessions()
+		}
+	}
+}
+
+// ProbeSessions checks every currently connected remote session and transitions
+// any unresponsive or closed connection to StatusLost while preserving its CurrentPath.
+func (s *Service) ProbeSessions() {
+	s.mu.RLock()
+	var ids []string
+	for sid, sess := range s.sessions {
+		if sess != nil && sess.client != nil && sess.state.Status == StatusConnected && !sess.probing {
+			ids = append(ids, sid)
+		}
+	}
+	s.mu.RUnlock()
+
+	for _, sid := range ids {
+		go s.probeSession(sid)
+	}
+}
+
+func (s *Service) probeSession(sessionID string) {
+	s.mu.Lock()
+	sess, ok := s.sessions[sessionID]
+	if !ok || sess == nil || sess.client == nil || sess.state.Status != StatusConnected || sess.probing {
+		s.mu.Unlock()
+		return
+	}
+	sess.probing = true
+	client := sess.client
+	s.mu.Unlock()
+
+	defer func() {
+		s.mu.Lock()
+		if cur, ok := s.sessions[sessionID]; ok && cur != nil {
+			cur.probing = false
+		}
+		s.mu.Unlock()
+	}()
+
+	if err := s.probeClient(client); err != nil {
+		s.markSessionLost(sessionID, client, err)
+	}
+}
+
+func (s *Service) probeClient(client RemoteClient) error {
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- client.Ping()
+	}()
+	timer := time.NewTimer(s.probeTimeout)
+	defer timer.Stop()
+	select {
+	case err := <-errCh:
+		return err
+	case <-timer.C:
+		return errors.New("连接探测超时")
+	case <-s.stopCh:
+		return nil
+	}
+}
+
+func (s *Service) markSessionLost(sessionID string, deadClient RemoteClient, cause error) {
+	s.mu.Lock()
+	cur, ok := s.sessions[sessionID]
+	if !ok || cur == nil || cur.client != deadClient || cur.state.Status != StatusConnected {
+		s.mu.Unlock()
+		return
+	}
+	cur.client = nil
+	cur.state.Status = StatusLost
+	if cause != nil {
+		cur.state.Error = cause.Error()
+	}
+	state := cur.state
+	s.mu.Unlock()
+
+	if deadClient != nil {
+		go func() { _ = deadClient.Close() }()
+	}
+	s.emitConnection(state)
 }

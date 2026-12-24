@@ -42,8 +42,14 @@ func listLocalDir(raw string) (ListResult, error) {
 		return ListResult{}, err
 	}
 
-	// If the typed path points to a file or non-existent subpath, fall back to
-	// the nearest existing ancestor directory.
+	// If the typed path points to an existing file, remember it so the UI can
+	// highlight it after jumping to its parent directory. If it points to a
+	// non-existent subpath, fall back to the nearest existing ancestor directory.
+	var highlightFile string
+	if info, statErr := os.Stat(resolved); statErr == nil && !info.IsDir() {
+		highlightFile = resolved
+	}
+
 	target := resolved
 	for {
 		info, statErr := os.Stat(target)
@@ -99,14 +105,35 @@ func listLocalDir(raw string) (ListResult, error) {
 
 	sortFileEntries(entries)
 
+	var highlightPath string
+	if highlightFile != "" {
+		wantBase := filepath.Base(highlightFile)
+		for _, e := range entries {
+			if !e.IsDir && e.Path == highlightFile {
+				highlightPath = e.Path
+				break
+			}
+		}
+		// Case-insensitive match fallback for macOS/Windows filesystems.
+		if highlightPath == "" {
+			for _, e := range entries {
+				if !e.IsDir && strings.EqualFold(e.Name, wantBase) {
+					highlightPath = e.Path
+					break
+				}
+			}
+		}
+	}
+
 	parent := filepath.Dir(resolved)
 	if parent == resolved {
 		parent = ""
 	}
 	return ListResult{
-		Path:    resolved,
-		Parent:  parent,
-		Entries: entries,
+		Path:          resolved,
+		Parent:        parent,
+		Entries:       entries,
+		HighlightPath: highlightPath,
 	}, nil
 }
 

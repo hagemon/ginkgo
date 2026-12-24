@@ -42,6 +42,7 @@ func newConfigStore(dir string) (*configStore, error) {
 			Theme:           "system",
 			Language:        "zh-CN",
 			Icon:            "default",
+			CloseAction:     "quit",
 			Machines:        []Machine{},
 		},
 	}
@@ -76,6 +77,7 @@ func (s *configStore) load() error {
 	cfg.Theme = normalizeTheme(cfg.Theme)
 	cfg.Language = normalizeLanguage(cfg.Language)
 	cfg.Icon = normalizeIcon(cfg.Icon)
+	cfg.CloseAction = normalizeCloseAction(cfg.CloseAction)
 	if cfg.Machines == nil {
 		cfg.Machines = []Machine{}
 	}
@@ -220,6 +222,23 @@ func normalizeIcon(v string) string {
 		return "dotmatrix"
 	}
 	return "default"
+}
+
+func (s *configStore) setCloseAction(action string) (AppConfig, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.cfg.CloseAction = normalizeCloseAction(action)
+	if err := s.saveLocked(); err != nil {
+		return AppConfig{}, err
+	}
+	return cloneConfig(s.cfg), nil
+}
+
+func normalizeCloseAction(v string) string {
+	if strings.ToLower(strings.TrimSpace(v)) == "tray" {
+		return "tray"
+	}
+	return "quit"
 }
 
 func (s *configStore) setGitHubRepo(repo string) (AppConfig, error) {

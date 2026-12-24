@@ -211,7 +211,12 @@ func (a *appModel) transferRowView(taskID string) {
 		s.Hover(s.Background(colRowHover)),
 		s.Align(s.Center),
 		s.Gap(10),
-	).Children(func() {
+		s.Cursor(s.CursorPointer),
+	).OnPointer(func(ev ui.PointerEvent) {
+		if ev.Kind == ui.PointerPress && ev.Button == 0 && ev.Clicks >= 2 {
+			a.revealTransferTask(taskMemo.Peek())
+		}
+	}).Children(func() {
 		// Direction icon.
 		ui.Box().Style(s.Size(20, 20), s.Align(s.Center), s.Justify(s.Center), s.Shrink(0)).Children(func() {
 			ui.Show(

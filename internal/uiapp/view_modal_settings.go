@@ -176,6 +176,31 @@ func (a *appModel) settingsGeneralPage() {
 		})
 	})
 
+	// Window close behavior: Quit (default) vs Minimize to tray.
+	ui.Row().Style(
+		s.Width(s.Fill),
+		s.Padding(12, 14),
+		s.Radius(10),
+		s.Background(colPaneSubtle),
+		s.BorderWidth(1),
+		s.BorderColor(colDivider),
+		s.Align(s.Center),
+		s.Gap(12),
+	).Children(func() {
+		ui.Text(a.trFn("settings.closeAction")).Style(s.FontSize(12.5), s.FontWeight(s.Medium), s.TextColor(colText), s.Shrink(0))
+		ui.Spacer()
+		ui.Row().Style(
+			s.Padding(3),
+			s.Radius(8),
+			s.Background(colChipBG),
+			s.Gap(2),
+			s.Shrink(0),
+		).Children(func() {
+			a.closeActionSegBtn("quit", "settings.closeQuit")
+			a.closeActionSegBtn("tray", "settings.closeTray")
+		})
+	})
+
 	// Single-row Software Update:
 	// - Idle:   "当前版本 vX.Y.Z"          [检查更新]
 	// - Update: "检测到新版本 vA.B.C"      [立即更新] [×]
@@ -620,6 +645,36 @@ func (a *appModel) iconOptionCard(iconID, labelKey string, preview *ui.Bitmap) {
 				}),
 			)
 		})
+	})
+}
+
+func (a *appModel) closeActionSegBtn(action, labelKey string) {
+	selected := ui.NewMemo(func() bool { return a.closeAction.Get() == action })
+	ui.ButtonBase().Style(
+		s.Height(26),
+		s.Padding(0, 10),
+		s.Radius(6),
+		s.Align(s.Center),
+		s.Justify(s.Center),
+		s.FontSize(12),
+		s.FontWeight(s.Medium),
+		s.Cursor(s.CursorPointer),
+		s.Dynamic(func() s.Attr {
+			if selected.Get() {
+				return s.Of(
+					s.Background(colRowSelected),
+					s.TextColor(colText),
+					s.Shadow(s.BoxShadow{Y: 1, Blur: 2, Color: colRowSelShadow}),
+				)
+			}
+			return s.Of(
+				s.Background(colTransparent),
+				s.TextColor(colTextMuted),
+				s.Hover(s.TextColor(colText)),
+			)
+		}),
+	).Label(a.trFn(labelKey)).OnClick(func() { a.setCloseAction(action) }).Children(func() {
+		ui.Text(a.trFn(labelKey))
 	})
 }
 

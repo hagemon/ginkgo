@@ -365,6 +365,25 @@ func Run(assets Assets, initialCLI ftpapp.CLIOpenTarget, refreshCLI bool) {
 		}
 		win := mygo.NewWindow(opts)
 		app.attachWindow(win)
+		win.OnClose(func(e *mygo.CloseEvent) {
+			if e.Quitting {
+				return
+			}
+			if app.closeAction.Peek() == "tray" {
+				e.PreventDefault()
+				app.syncTray()
+				win.Hide()
+			}
+		})
+		mygo.App.OnActivate(func(hasVisibleWindows bool) {
+			if !hasVisibleWindows {
+				app.showMainWindow()
+			}
+		})
+		mygo.App.OnQuit(func() {
+			app.destroyTray()
+		})
+		app.syncTray()
 		if runtime.GOOS != "darwin" {
 			app.winMaximized.Set(win.IsMaximized())
 			win.OnMaximize(func() { app.post(func() { app.winMaximized.Set(true) }) })

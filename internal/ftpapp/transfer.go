@@ -85,7 +85,7 @@ func (tm *transferManager) list() []TransferTask {
 	return out
 }
 
-func (tm *transferManager) enqueueUpload(m Machine, client RemoteClient, localPaths []string, remoteDir string) ([]TransferTask, error) {
+func (tm *transferManager) enqueueUpload(sessionID string, m Machine, client RemoteClient, localPaths []string, remoteDir string) ([]TransferTask, error) {
 	resolvedRemoteDir := client.ResolvePath(remoteDir)
 	type fileSpec struct {
 		displayName string
@@ -162,6 +162,7 @@ func (tm *transferManager) enqueueUpload(m Machine, client RemoteClient, localPa
 		tasks = append(tasks, TransferTask{
 			ID:           newID(),
 			Direction:    TransferUpload,
+			SessionID:    sessionID,
 			MachineID:    m.ID,
 			MachineAlias: m.Alias,
 			FileName:     sp.displayName,
@@ -175,7 +176,7 @@ func (tm *transferManager) enqueueUpload(m Machine, client RemoteClient, localPa
 	return tm.enqueueBatch(tasks, nil, client), nil
 }
 
-func (tm *transferManager) enqueueDownload(m Machine, client RemoteClient, remotePaths []string, localDir string) ([]TransferTask, error) {
+func (tm *transferManager) enqueueDownload(sessionID string, m Machine, client RemoteClient, remotePaths []string, localDir string) ([]TransferTask, error) {
 	resolvedLocalDir, err := normalizeLocalPath(localDir)
 	if err != nil {
 		return nil, err
@@ -261,6 +262,7 @@ func (tm *transferManager) enqueueDownload(m Machine, client RemoteClient, remot
 		tasks = append(tasks, TransferTask{
 			ID:           newID(),
 			Direction:    TransferDownload,
+			SessionID:    sessionID,
 			MachineID:    m.ID,
 			MachineAlias: m.Alias,
 			FileName:     sp.displayName,
@@ -338,6 +340,10 @@ func (tm *transferManager) runJob(job *transferJob) {
 
 	tracker := newSpeedTracker(snap.TotalBytes, func(transferred int64, speed float64, percent float64) {
 		tm.mu.Lock()
+		if job.task.Status != TransferRunning || tm.jobs[job.task.ID] != job {
+			tm.mu.Unlock()
+			return
+		}
 		job.task.Transferred = transferred
 		job.task.SpeedBps = speed
 		job.task.Percent = percent
@@ -429,9 +435,16 @@ func (tm *transferManager) execDownload(ctx context.Context, task TransferTask, 
 
 func (tm *transferManager) finish(job *transferJob, status TransferStatus, bytes int64, err error) {
 	tm.mu.Lock()
+	alreadyCanceled := job.task.Status == TransferCanceled
+	if alreadyCanceled {
+		status = TransferCanceled
+		err = nil
+	}
 	job.task.Status = status
 	job.task.SpeedBps = 0
-	job.task.FinishedAt = time.Now().UnixMilli()
+	if job.task.FinishedAt == 0 {
+		job.task.FinishedAt = time.Now().UnixMilli()
+	}
 	if bytes > job.task.Transferred {
 		job.task.Transferred = bytes
 	}
@@ -450,10 +463,13 @@ func (tm *transferManager) finish(job *transferJob, status TransferStatus, bytes
 	// Release network client & context references immediately once done.
 	job.client = nil
 	job.ctx = nil
+	stillTracked := tm.jobs[job.task.ID] == job
 	snap := job.task
 	tm.mu.Unlock()
 
-	tm.emit(snap)
+	if stillTracked {
+		tm.emit(snap)
+	}
 }
 
 func (tm *transferManager) cancel(taskID string) error {
@@ -463,15 +479,23 @@ func (tm *transferManager) cancel(taskID string) error {
 		tm.mu.Unlock()
 		return errors.New("未找到传输任务")
 	}
-	wasQueued := job.task.Status == TransferQueued
+	wasActive := job.task.Status == TransferQueued || job.task.Status == TransferRunning
 	cancelFn := job.cancel
+	var snap TransferTask
+	if wasActive {
+		job.task.Status = TransferCanceled
+		job.task.SpeedBps = 0
+		job.task.FinishedAt = time.Now().UnixMilli()
+		job.task.Error = ""
+		snap = job.task
+	}
 	tm.mu.Unlock()
 
 	if cancelFn != nil {
 		cancelFn()
 	}
-	if wasQueued {
-		tm.finish(job, TransferCanceled, 0, nil)
+	if wasActive {
+		tm.emit(snap)
 	}
 	return nil
 }

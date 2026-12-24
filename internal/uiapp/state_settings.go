@@ -206,13 +206,7 @@ func (a *appModel) applyCLIOpenTarget(target ftpapp.CLIOpenTarget) {
 				break
 			}
 		}
-		a.mu.Lock()
-		win := a.win
-		a.mu.Unlock()
-		if win != nil {
-			win.Show()
-			win.Focus()
-		}
+		a.showMainWindow()
 	})
 }
 

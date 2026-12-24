@@ -38,6 +38,7 @@ type AppConfig struct {
 	Theme           string    `json:"theme,omitempty"`
 	Language        string    `json:"language,omitempty"`
 	Icon            string    `json:"icon,omitempty"`
+	CloseAction     string    `json:"closeAction,omitempty"`
 	GitHubRepo      string    `json:"githubRepo,omitempty"`
 	Machines        []Machine `json:"machines"`
 }
@@ -69,9 +70,10 @@ type FileEntry struct {
 
 // ListResult is the normalized listing of a directory.
 type ListResult struct {
-	Path    string      `json:"path"`
-	Parent  string      `json:"parent"`
-	Entries []FileEntry `json:"entries"`
+	Path          string      `json:"path"`
+	Parent        string      `json:"parent"`
+	Entries       []FileEntry `json:"entries"`
+	HighlightPath string      `json:"highlightPath,omitempty"`
 }
 
 // ConnectionStatus describes the lifecycle state of a remote machine connection.
@@ -81,6 +83,7 @@ const (
 	StatusDisconnected ConnectionStatus = "disconnected"
 	StatusConnecting   ConnectionStatus = "connecting"
 	StatusConnected    ConnectionStatus = "connected"
+	StatusLost         ConnectionStatus = "lost"
 	StatusError        ConnectionStatus = "error"
 )
 
@@ -123,6 +126,7 @@ const (
 type TransferTask struct {
 	ID           string            `json:"id"`
 	Direction    TransferDirection `json:"direction"`
+	SessionID    string            `json:"sessionId,omitempty"`
 	MachineID    string            `json:"machineId"`
 	MachineAlias string            `json:"machineAlias"`
 	FileName     string            `json:"fileName"`

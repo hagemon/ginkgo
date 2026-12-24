@@ -53,9 +53,10 @@ type fileClipState struct {
 type appModel struct {
 	svc *ftpapp.Service
 
-	mu  sync.Mutex
-	win *mygo.Window
-	ctx *ui.Context
+	mu   sync.Mutex
+	win  *mygo.Window
+	ctx  *ui.Context
+	tray *mygo.Tray
 
 	// Config & sidebar signals
 	defaultLocalDir *ui.Signal[string]
@@ -63,6 +64,7 @@ type appModel struct {
 	themeMode       *ui.Signal[string]
 	language        *ui.Signal[string]
 	appIcon         *ui.Signal[string]
+	closeAction     *ui.Signal[string]
 	sidebarHidden   *ui.Signal[bool]
 	sidebarWidth    *ui.Signal[float32]
 	machines        *ui.Signal[[]ftpapp.Machine]
@@ -73,6 +75,7 @@ type appModel struct {
 	transferCollapsed     *ui.Signal[bool]
 	activeMachineID       *ui.Signal[string]
 	activeSessionID       *ui.Signal[string]
+	remoteLoadedSession   *ui.Signal[string]
 	activeFolderByMachine *ui.Signal[map[string]string]
 
 	// Panes & layout
@@ -185,6 +188,10 @@ func newAppModel(svc *ftpapp.Service) *appModel {
 	if iconName == "" {
 		iconName = "default"
 	}
+	closeAction := boot.Config.CloseAction
+	if closeAction != "tray" {
+		closeAction = "quit"
+	}
 
 	m := &appModel{
 		svc:                   svc,
@@ -193,6 +200,7 @@ func newAppModel(svc *ftpapp.Service) *appModel {
 		themeMode:             ui.NewSignal(theme),
 		language:              ui.NewSignal(lang),
 		appIcon:               ui.NewSignal(iconName),
+		closeAction:           ui.NewSignal(closeAction),
 		sidebarHidden:         ui.NewSignal(boot.Config.SidebarHidden),
 		sidebarWidth:          ui.NewSignal(w),
 		machines:              ui.NewSignalFunc(boot.Config.Machines, nil),
@@ -201,6 +209,7 @@ func newAppModel(svc *ftpapp.Service) *appModel {
 		transferCollapsed:     ui.NewSignal(false),
 		activeMachineID:       ui.NewSignal(""),
 		activeSessionID:       ui.NewSignal(""),
+		remoteLoadedSession:   ui.NewSignal(""),
 		activeFolderByMachine: ui.NewSignalFunc(map[string]string{}, nil),
 		local:                 newPaneState(sideLocal),
 		remote:                newPaneState(sideRemote),
@@ -340,7 +349,116 @@ func (a *appModel) setThemeMode(mode string) {
 
 func (a *appModel) persistLanguage(lang string) {
 	mode := a.themeMode.Peek()
+	a.syncTray()
 	go func() { _, _ = a.svc.SetAppearance(mode, lang) }()
+}
+
+func (a *appModel) setCloseAction(action string) {
+	if action != "tray" {
+		action = "quit"
+	}
+	a.closeAction.Set(action)
+	a.syncTray()
+	go func() { _, _ = a.svc.SetCloseAction(action) }()
+}
+
+func (a *appModel) trayIconBytes() []byte {
+	if a.appIcon.Peek() == "dotmatrix" && len(logoDotMatrixPNG) > 0 {
+		return logoDotMatrixPNG
+	}
+	return logoPNG
+}
+
+func (a *appModel) buildTrayMenu() *mygo.Menu {
+	return mygo.NewMenu([]*mygo.MenuItem{
+		{
+			ID:    "open",
+			Label: a.trPeek("tray.open"),
+			Click: func(_ *mygo.MenuItem, _ *mygo.Window) { a.showMainWindow() },
+		},
+		mygo.Separator(),
+		{
+			ID:    "quit",
+			Label: a.trPeek("tray.quit"),
+			Click: func(_ *mygo.MenuItem, _ *mygo.Window) { a.quitApp() },
+		},
+	})
+}
+
+func (a *appModel) syncTray() {
+	a.mu.Lock()
+	hasWin := a.win != nil
+	existing := a.tray
+	a.mu.Unlock()
+	if !hasWin {
+		return
+	}
+
+	if a.closeAction.Peek() != "tray" {
+		a.destroyTray()
+		return
+	}
+
+	icon := a.trayIconBytes()
+	menu := a.buildTrayMenu()
+	if existing == nil {
+		t, err := mygo.NewTray(mygo.TrayOptions{
+			ID:      "ginkgo",
+			Icon:    icon,
+			ToolTip: "Ginkgo",
+			Menu:    menu,
+		})
+		if err != nil {
+			return
+		}
+		if len(icon) > 0 {
+			_ = t.SetIconSize(icon, false, 18, 18)
+		}
+		t.OnClick(func() { a.showMainWindow() })
+		a.mu.Lock()
+		if a.tray == nil {
+			a.tray = t
+		} else {
+			t.Destroy()
+		}
+		a.mu.Unlock()
+		return
+	}
+
+	existing.SetMenu(menu)
+	if len(icon) > 0 {
+		_ = existing.SetIconSize(icon, false, 18, 18)
+	}
+}
+
+func (a *appModel) destroyTray() {
+	a.mu.Lock()
+	t := a.tray
+	a.tray = nil
+	a.mu.Unlock()
+	if t != nil {
+		t.Destroy()
+	}
+}
+
+func (a *appModel) showMainWindow() {
+	a.mu.Lock()
+	win := a.win
+	a.mu.Unlock()
+	if win == nil {
+		return
+	}
+	if win.IsMinimized() {
+		win.Restore()
+	}
+	mygo.App.Show()
+	win.Show()
+	win.Focus()
+}
+
+func (a *appModel) quitApp() {
+	a.destroyTray()
+	mygo.App.Quit()
 }
 
 func (a *appModel) setAppIcon(name string) {
@@ -349,6 +467,7 @@ func (a *appModel) setAppIcon(name string) {
 	}
 	a.appIcon.Set(name)
 	a.applySystemAppIcon(name, true)
+	a.syncTray()
 	go func() { _, _ = a.svc.SetAppIcon(name) }()
 }
 
@@ -418,6 +537,13 @@ func (a *appModel) onConnectionEvent(state ftpapp.ConnectionState) {
 		}
 		next[key] = state
 		a.connections.Set(next)
+		if key == a.activeSessionID.Peek() && state.Status == ftpapp.StatusLost {
+			a.remote.clearCompletions()
+			a.remote.editingPath.Set(false)
+			if p := a.remote.path.Peek(); p != "" {
+				a.remote.draftPath.Set(p)
+			}
+		}
 	})
 }
 

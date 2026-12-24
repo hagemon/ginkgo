@@ -1,8 +1,13 @@
 package uiapp
 
 import (
+	"context"
+	"errors"
+	"io"
 	"os"
+	"path"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -192,7 +197,31 @@ func TestNativeUIWorkflows(t *testing.T) {
 	if !app.settingsOpen.Peek() {
 		t.Fatal("expected settings modal to open")
 	}
-	// General tab is active by default and shows version row.
+	// General tab is active by default and shows close-action setting (default quit) + version row.
+	if app.closeAction.Peek() != "quit" {
+		t.Fatalf("expected default closeAction='quit', got %q", app.closeAction.Peek())
+	}
+	if _, ok := tt.Find("关闭窗口时"); !ok {
+		t.Fatal("expected '关闭窗口时' setting in General settings tab")
+	}
+	if err := tt.Click("最小化到托盘"); err != nil {
+		t.Fatalf("failed to click minimize-to-tray option: %v", err)
+	}
+	tt.Frame()
+	if app.closeAction.Peek() != "tray" {
+		t.Fatalf("expected closeAction='tray' after clicking option, got %q", app.closeAction.Peek())
+	}
+	trayMenu := app.buildTrayMenu()
+	if items := trayMenu.Items(); len(items) != 3 || items[0].Label != "打开 Ginkgo" || items[2].Label != "退出" {
+		t.Fatalf("unexpected tray menu items: %+v", items)
+	}
+	if err := tt.Click("直接退出"); err != nil {
+		t.Fatalf("failed to click quit-on-close option: %v", err)
+	}
+	tt.Frame()
+	if app.closeAction.Peek() != "quit" {
+		t.Fatalf("expected closeAction='quit' after switching back, got %q", app.closeAction.Peek())
+	}
 	if _, ok := tt.Find("当前版本 v" + appVersion); !ok {
 		t.Fatalf("expected single-row current version label v%s in General settings tab", appVersion)
 	}
@@ -315,6 +344,324 @@ func TestNativeUIWorkflows(t *testing.T) {
 	}
 
 	// Verify zero reactive bugs.
+	if untracked := tt.Untracked(); len(untracked) > 0 {
+		t.Fatalf("unexpected untracked signal reads: %v", untracked)
+	}
+	if static := tt.StaticEffects(); len(static) > 0 {
+		t.Fatalf("unexpected static effects: %v", static)
+	}
+}
+
+type fakeUIRemoteClient struct {
+	mu           sync.Mutex
+	homeDir      string
+	pingErr      error
+	closed       bool
+	blockUpload  bool
+	uploadStarts chan struct{}
+}
+
+func (c *fakeUIRemoteClient) HomeDir() string { return c.homeDir }
+func (c *fakeUIRemoteClient) ResolvePath(raw string) string {
+	if raw == "" || raw == "~" {
+		return c.homeDir
+	}
+	return path.Clean(raw)
+}
+func (c *fakeUIRemoteClient) List(raw string) (ftpapp.ListResult, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return ftpapp.ListResult{}, errors.New("closed")
+	}
+	p := c.ResolvePath(raw)
+	switch p {
+	case "/home/dev":
+		return ftpapp.ListResult{
+			Path:   "/home/dev",
+			Parent: "/home",
+			Entries: []ftpapp.FileEntry{
+				{Name: "sub", Path: "/home/dev/sub", IsDir: true},
+				{Name: "root.txt", Path: "/home/dev/root.txt", Size: 12},
+			},
+		}, nil
+	case "/home/dev/sub":
+		return ftpapp.ListResult{
+			Path:   "/home/dev/sub",
+			Parent: "/home/dev",
+			Entries: []ftpapp.FileEntry{
+				{Name: "nested.log", Path: "/home/dev/sub/nested.log", Size: 64},
+			},
+		}, nil
+	default:
+		return ftpapp.ListResult{}, errors.New("not found")
+	}
+}
+func (c *fakeUIRemoteClient) Stat(string) (ftpapp.FileEntry, error) {
+	return ftpapp.FileEntry{}, errors.New("not implemented")
+}
+func (c *fakeUIRemoteClient) MkdirAll(string) error       { return nil }
+func (c *fakeUIRemoteClient) Rename(string, string) error { return nil }
+func (c *fakeUIRemoteClient) Delete(string, bool) error   { return nil }
+func (c *fakeUIRemoteClient) Download(context.Context, string, io.Writer, func(int64)) (int64, error) {
+	return 0, errors.New("not implemented")
+}
+func (c *fakeUIRemoteClient) Upload(ctx context.Context, _ string, _ io.Reader) error {
+	c.mu.Lock()
+	block := c.blockUpload
+	ch := c.uploadStarts
+	c.mu.Unlock()
+	if ch != nil {
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
+	}
+	if block {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	return nil
+}
+func (c *fakeUIRemoteClient) Ping() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return errors.New("closed")
+	}
+	return c.pingErr
+}
+func (c *fakeUIRemoteClient) Close() error {
+	c.mu.Lock()
+	c.closed = true
+	c.mu.Unlock()
+	return nil
+}
+
+func TestRemoteDisconnectBlurAndReconnectToLastDir(t *testing.T) {
+	cfgDir := t.TempDir()
+	localDir := t.TempDir()
+
+	var mu sync.Mutex
+	var activeClient *fakeUIRemoteClient
+	var app *appModel
+
+	svc, err := ftpapp.NewService(ftpapp.ServiceOptions{
+		ConfigDir:     cfgDir,
+		ProbeInterval: 40 * time.Millisecond,
+		ProbeTimeout:  500 * time.Millisecond,
+		OnConnection: func(st ftpapp.ConnectionState) {
+			if app != nil {
+				app.onConnectionEvent(st)
+			}
+		},
+		OnTransfer: func(task ftpapp.TransferTask) {
+			if app != nil {
+				app.onTransferEvent(task)
+			}
+		},
+		Dial: func(_ context.Context, _ ftpapp.Machine) (ftpapp.RemoteClient, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			c := &fakeUIRemoteClient{homeDir: "/home/dev"}
+			activeClient = c
+			return c, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+
+	if _, err := svc.SetDefaultLocalDir(localDir); err != nil {
+		t.Fatal(err)
+	}
+	m, err := svc.AddMachine(ftpapp.AddMachineRequest{
+		Alias:      "远程主机",
+		Protocol:   ftpapp.ProtocolSFTP,
+		Host:       "10.0.0.5",
+		DefaultDir: "/home/dev",
+		FolderName: "主目录",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	folder := m.Folders[0]
+
+	app = newAppModel(svc)
+	tt := ui.NewTester(app.view, 1180, 760)
+	defer tt.Close()
+	tt.Frame()
+
+	waitUntil := func(desc string, cond func() bool) {
+		t.Helper()
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			tt.Frame()
+			if cond() {
+				return
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for %s", desc)
+	}
+
+	// 1. Connect to preset folder '/home/dev', then navigate into '/home/dev/sub'.
+	app.selectFolder(m, folder)
+	waitUntil("initial connect", func() bool {
+		return app.remote.path.Peek() == "/home/dev" && app.remoteConnectedPeek()
+	})
+	app.loadRemote(folder.ID, "/home/dev/sub")
+	waitUntil("navigate to /home/dev/sub", func() bool {
+		_, ok := tt.Find("nested.log")
+		return app.remote.path.Peek() == "/home/dev/sub" && ok
+	})
+
+	// 2. Simulate server disconnect -> health probe turns status into StatusLost.
+	mu.Lock()
+	c := activeClient
+	mu.Unlock()
+	c.mu.Lock()
+	c.pingErr = errors.New("EOF")
+	c.mu.Unlock()
+
+	waitUntil("StatusLost and reconnect overlay", func() bool {
+		st := app.connections.Peek()[folder.ID]
+		_, hasTitle := tt.Find("连接已断开")
+		_, hasBtn := tt.Find("重新连接")
+		return st.Status == ftpapp.StatusLost && hasTitle && hasBtn
+	})
+	if _, ok := tt.Find("/home/dev/sub"); !ok {
+		t.Fatal("expected reconnect overlay to display user's final stayed path '/home/dev/sub'")
+	}
+
+	// 3. Click '重新连接' -> must reconnect to '/home/dev/sub' (NOT sidebar preset '/home/dev').
+	if err := tt.Click("重新连接"); err != nil {
+		t.Fatalf("failed to click reconnect button: %v", err)
+	}
+	waitUntil("reconnected to /home/dev/sub", func() bool {
+		st := app.connections.Peek()[folder.ID]
+		_, hasOverlay := tt.Find("连接已断开")
+		_, hasNested := tt.Find("nested.log")
+		return st.Status == ftpapp.StatusConnected && !hasOverlay && hasNested && app.remote.path.Peek() == "/home/dev/sub"
+	})
+
+	// 4. Typing an existing file path on local & remote jumps to its parent folder and highlights that file.
+	localFile := filepath.Join(localDir, "pickme.txt")
+	if err := os.WriteFile(localFile, []byte("ok"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	app.loadLocal(localFile)
+	waitUntil("local file path highlighted", func() bool {
+		return app.local.path.Peek() == localDir &&
+			app.local.draftPath.Peek() == localDir &&
+			app.local.selected.PeekHas(localFile) &&
+			app.local.selected.PeekLen() == 1
+	})
+
+	app.loadRemote(folder.ID, "/home/dev/root.txt")
+	waitUntil("remote file path highlighted", func() bool {
+		return app.remote.path.Peek() == "/home/dev" &&
+			app.remote.draftPath.Peek() == "/home/dev" &&
+			app.remote.selected.PeekHas("/home/dev/root.txt") &&
+			app.remote.selected.PeekLen() == 1
+	})
+
+	// 5. Double-clicking a download task jumps left pane to local dir and highlights file;
+	//    double-clicking an upload task jumps right pane to remote dir and highlights file.
+	dlSubDir := filepath.Join(localDir, "dl")
+	if err := os.MkdirAll(dlSubDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dlFile := filepath.Join(dlSubDir, "downloaded.bin")
+	if err := os.WriteFile(dlFile, []byte("data"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	app.transfers.Set([]ftpapp.TransferTask{
+		{
+			ID:           "dl1",
+			Direction:    ftpapp.TransferDownload,
+			SessionID:    folder.ID,
+			MachineID:    m.ID,
+			MachineAlias: m.Alias,
+			FileName:     "downloaded.bin",
+			SourcePath:   "/home/dev/downloaded.bin",
+			TargetPath:   dlFile,
+			Status:       ftpapp.TransferCompleted,
+		},
+		{
+			ID:           "up1",
+			Direction:    ftpapp.TransferUpload,
+			SessionID:    folder.ID,
+			MachineID:    m.ID,
+			MachineAlias: m.Alias,
+			FileName:     "nested.log",
+			SourcePath:   localFile,
+			TargetPath:   "/home/dev/sub/nested.log",
+			Status:       ftpapp.TransferCompleted,
+		},
+	})
+	tt.Advance(300 * time.Millisecond)
+
+	dlBox, ok := tt.Find("downloaded.bin")
+	if !ok {
+		t.Fatal("expected download task row in transfer panel")
+	}
+	dlPt := ui.Point{X: dlBox.X + 8, Y: dlBox.Y + dlBox.H/2}
+	tt.ClickCount(dlPt, 1)
+	tt.ClickCount(dlPt, 2)
+	waitUntil("double-click download reveals local file", func() bool {
+		return app.local.path.Peek() == dlSubDir &&
+			app.local.selected.PeekHas(dlFile) &&
+			app.local.selected.PeekLen() == 1
+	})
+
+	upBox, ok := tt.Find("nested.log")
+	if !ok {
+		t.Fatal("expected upload task row in transfer panel")
+	}
+	upPt := ui.Point{X: upBox.X + 8, Y: upBox.Y + upBox.H/2}
+	tt.ClickCount(upPt, 1)
+	tt.ClickCount(upPt, 2)
+	waitUntil("double-click upload reveals remote file", func() bool {
+		return app.remote.path.Peek() == "/home/dev/sub" &&
+			app.remote.selected.PeekHas("/home/dev/sub/nested.log") &&
+			app.remote.selected.PeekLen() == 1
+	})
+
+	// 6. Clicking Cancel button on an active running transfer cancels it immediately in UI.
+	mu.Lock()
+	activeClient.mu.Lock()
+	activeClient.blockUpload = true
+	activeClient.uploadStarts = make(chan struct{}, 1)
+	startedCh := activeClient.uploadStarts
+	activeClient.mu.Unlock()
+	mu.Unlock()
+
+	app.transfers.Set([]ftpapp.TransferTask{})
+	tt.Frame()
+	if _, err := svc.StartUpload(folder.ID, []string{localFile}, "/home/dev/sub"); err != nil {
+		t.Fatalf("StartUpload failed: %v", err)
+	}
+	select {
+	case <-startedCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for running upload")
+	}
+	tt.Advance(300 * time.Millisecond)
+	waitUntil("cancel button visible for running transfer", func() bool {
+		_, ok := tt.Find("取消")
+		return ok
+	})
+	if err := tt.Click("取消"); err != nil {
+		t.Fatalf("failed to click cancel button on running transfer: %v", err)
+	}
+	waitUntil("running transfer switches to canceled", func() bool {
+		tasks := app.transfers.Peek()
+		_, hasCanceled := tt.Find("已取消")
+		return len(tasks) > 0 && tasks[0].Status == ftpapp.TransferCanceled && hasCanceled
+	})
+
 	if untracked := tt.Untracked(); len(untracked) > 0 {
 		t.Fatalf("unexpected untracked signal reads: %v", untracked)
 	}

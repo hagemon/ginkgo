@@ -188,7 +188,7 @@ func (a *appModel) machineGroupView(machineID string) {
 			return
 		}
 		menu.Item(a.trPeek("sidebar.edit")).OnClick(func() { a.openEditMachineModal(m) })
-		if a.machineHasConnectionPeek(machineID) {
+		if a.machineHasDisconnectablePeek(machineID) {
 			menu.Item(a.trPeek("sidebar.disconnect")).OnClick(func() { a.disconnectMachine(machineID) })
 		}
 		menu.Separator()
@@ -297,6 +297,7 @@ func (a *appModel) presetFolderRowView(
 	})
 	isFolderConnected := ui.NewMemo(func() bool { return folderStatus.Get() == ftpapp.StatusConnected })
 	isFolderConnecting := ui.NewMemo(func() bool { return folderStatus.Get() == ftpapp.StatusConnecting })
+	isFolderLost := ui.NewMemo(func() bool { return folderStatus.Get() == ftpapp.StatusLost })
 
 	isSelected := ui.NewMemo(func() bool {
 		return a.activeSessionID.Get() == folder.ID
@@ -335,6 +336,17 @@ func (a *appModel) presetFolderRowView(
 			}
 		}).
 		ContextMenu(func(menu *ui.Menu) {
+			if isFolderLost.Peek() {
+				menu.Item(a.trPeek("pane.reconnect")).OnClick(func() {
+					if m := peekMachine(); m.ID != "" {
+						a.selectFolder(m, folder)
+					}
+				})
+				menu.Item(a.trPeek("sidebar.disconnect")).Danger().OnClick(func() {
+					a.disconnectSession(folder.ID)
+				})
+				return
+			}
 			if isFolderConnected.Peek() {
 				menu.Item(a.trPeek("sidebar.disconnect")).Danger().OnClick(func() {
 					a.disconnectSession(folder.ID)
@@ -386,6 +398,14 @@ func (a *appModel) presetFolderRowView(
 					s.Size(7, 7),
 					s.Radius(99),
 					s.Background(colGreen),
+				)
+			})
+			// Connection lost: plain solid red circle.
+			ui.Show(isFolderLost, func() {
+				ui.Box().Style(
+					s.Size(7, 7),
+					s.Radius(99),
+					s.Background(colDanger),
 				)
 			})
 

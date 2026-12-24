@@ -178,6 +178,9 @@ func (a *appModel) shortcutCopy() {
 	}
 	side := a.activePane.Peek()
 	if side == sideRemote {
+		if !a.remoteConnectedPeek() {
+			return
+		}
 		if sel := a.remote.selectedEntries(); len(sel) > 0 {
 			a.copyEntries(sideRemote, sel)
 		}
@@ -194,6 +197,9 @@ func (a *appModel) shortcutCut() {
 	}
 	side := a.activePane.Peek()
 	if side == sideRemote {
+		if !a.remoteConnectedPeek() {
+			return
+		}
 		if sel := a.remote.selectedEntries(); len(sel) > 0 {
 			a.cutEntries(sideRemote, sel)
 		}

@@ -2,11 +2,13 @@ package uiapp
 
 import (
 	"math"
+	"slices"
 	"sort"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"ginkgo/internal/ftpapp"
@@ -33,6 +35,7 @@ type paneState struct {
 	compSeq           uint64
 	suppressSelectAll bool
 	pathInput         *ui.TextInputElement
+	fileList          *ui.ListElement[ftpapp.FileEntry, string]
 }
 
 func newPaneState(side paneSide) *paneState {
@@ -58,11 +61,14 @@ func newPaneState(side paneSide) *paneState {
 }
 
 func (p *paneState) sortedEntries() []ftpapp.FileEntry {
-	src := p.entries.Get()
-	showHidden := p.showHidden.Get()
-	key := p.sortKey.Get()
-	asc := p.sortAsc.Get()
+	return sortedEntriesFrom(p.entries.Get(), p.showHidden.Get(), p.sortKey.Get(), p.sortAsc.Get())
+}
 
+func (p *paneState) sortedEntriesPeek() []ftpapp.FileEntry {
+	return sortedEntriesFrom(p.entries.Peek(), p.showHidden.Peek(), p.sortKey.Peek(), p.sortAsc.Peek())
+}
+
+func sortedEntriesFrom(src []ftpapp.FileEntry, showHidden bool, key sortKey, asc bool) []ftpapp.FileEntry {
 	out := make([]ftpapp.FileEntry, 0, len(src))
 	for _, e := range src {
 		if !showHidden && ftpapp.IsHiddenFileName(e.Name) {
@@ -270,6 +276,45 @@ func (a *appModel) acceptCompletion(p *paneState, chosen string) {
 	a.updateCompletions(p)
 }
 
+func (p *paneState) applyListing(res ftpapp.ListResult) {
+	p.path.Set(res.Path)
+	p.parentPath.Set(res.Parent)
+	if !p.editingPath.Peek() || p.draftPath.Peek() != res.Path {
+		p.draftPath.Set(res.Path)
+	}
+	p.entries.Set(res.Entries)
+	if res.HighlightPath != "" {
+		// If user explicitly navigated to a hidden file, reveal hidden files so it is visible & highlighted.
+		for _, e := range res.Entries {
+			if e.Path == res.HighlightPath && ftpapp.IsHiddenFileName(e.Name) && !p.showHidden.Peek() {
+				p.showHidden.Set(true)
+				break
+			}
+		}
+		p.selected.Replace(res.HighlightPath)
+		vis := p.sortedEntriesPeek()
+		p.lastClick = slices.IndexFunc(vis, func(e ftpapp.FileEntry) bool { return e.Path == res.HighlightPath })
+		return
+	}
+	p.clearSelection()
+}
+
+func (a *appModel) scheduleScrollTo(p *paneState, targetPath string) {
+	if targetPath == "" {
+		return
+	}
+	a.post(func() {
+		if p.fileList == nil || !p.fileList.Valid() {
+			return
+		}
+		vis := p.sortedEntriesPeek()
+		idx := slices.IndexFunc(vis, func(e ftpapp.FileEntry) bool { return e.Path == targetPath })
+		if idx >= 0 {
+			p.fileList.ScrollTo(idx, s.Center)
+		}
+	})
+}
+
 func (a *appModel) loadLocal(dir string) {
 	a.local.loading.Set(true)
 	a.local.errText.Set("")
@@ -281,13 +326,10 @@ func (a *appModel) loadLocal(dir string) {
 				a.local.errText.Set(err.Error())
 				return
 			}
-			a.local.path.Set(res.Path)
-			a.local.parentPath.Set(res.Parent)
-			if !a.local.editingPath.Peek() {
-				a.local.draftPath.Set(res.Path)
+			a.local.applyListing(res)
+			if res.HighlightPath != "" {
+				a.scheduleScrollTo(a.local, res.HighlightPath)
 			}
-			a.local.entries.Set(res.Entries)
-			a.local.clearSelection()
 		})
 	}()
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"maps"
 	"slices"
+	"strings"
 
 	"ginkgo/internal/ftpapp"
 	"ginkgo/internal/platform"
@@ -45,6 +46,15 @@ func (a *appModel) machineHasConnectionPeek(machineID string) bool {
 	return false
 }
 
+func (a *appModel) machineHasDisconnectablePeek(machineID string) bool {
+	for _, st := range a.connections.Peek() {
+		if st.MachineID == machineID && (st.Status == ftpapp.StatusConnected || st.Status == ftpapp.StatusLost) {
+			return true
+		}
+	}
+	return false
+}
+
 func (a *appModel) activeMachine() (ftpapp.Machine, bool) {
 	id := a.activeMachineID.Get()
 	if id == "" {
@@ -71,9 +81,11 @@ func (a *appModel) selectFolder(machine ftpapp.Machine, folder ftpapp.PresetFold
 	a.remote.loading.Set(true)
 	a.remote.errText.Set("")
 
-	// If this folder session is already connected, resume its current path; else open the preset path.
+	// If this folder session is already connected or lost, resume the user's last visited path; else open the preset path.
 	targetPath := folder.Path
-	if st, ok := a.connections.Peek()[folder.ID]; ok && st.Status == ftpapp.StatusConnected && st.CurrentPath != "" {
+	if st, ok := a.connections.Peek()[folder.ID]; ok &&
+		(st.Status == ftpapp.StatusConnected || st.Status == ftpapp.StatusLost) &&
+		st.CurrentPath != "" {
 		targetPath = st.CurrentPath
 	}
 
@@ -88,11 +100,72 @@ func (a *appModel) selectFolder(machine ftpapp.Machine, folder ftpapp.PresetFold
 				a.remote.errText.Set(err.Error())
 				a.toast(a.trfPeek("toast.connectFail", machine.Alias, err.Error()))
 				if res.Listing.Path != "" {
-					a.applyRemoteListing(res.Listing)
+					a.applyRemoteListing(folder.ID, res.Listing)
 				}
 				return
 			}
-			a.applyRemoteListing(res.Listing)
+			a.applyRemoteListing(folder.ID, res.Listing)
+		})
+	}()
+}
+
+// reconnectActiveSession reconnects the active remote session to the user's
+// final stayed directory rather than resetting to the sidebar preset folder path.
+func (a *appModel) reconnectActiveSession() {
+	sid := a.activeSessionID.Peek()
+	mid := a.activeMachineID.Peek()
+	if sid == "" || mid == "" {
+		return
+	}
+	var machine ftpapp.Machine
+	var found bool
+	for _, m := range a.machines.Peek() {
+		if m.ID == mid {
+			machine = m
+			found = true
+			break
+		}
+	}
+	if !found {
+		return
+	}
+
+	targetPath := ""
+	if a.remoteLoadedSession.Peek() == sid {
+		targetPath = strings.TrimSpace(a.remote.path.Peek())
+	}
+	if targetPath == "" {
+		if st, ok := a.connections.Peek()[sid]; ok && st.CurrentPath != "" {
+			targetPath = st.CurrentPath
+		}
+	}
+	if targetPath == "" {
+		for _, f := range machine.Folders {
+			if f.ID == sid {
+				targetPath = f.Path
+				break
+			}
+		}
+	}
+
+	a.remote.loading.Set(true)
+	a.remote.errText.Set("")
+	go func() {
+		res, err := a.svc.ConnectSession(context.Background(), mid, sid, targetPath)
+		a.post(func() {
+			if a.activeSessionID.Peek() != sid {
+				return
+			}
+			a.remote.loading.Set(false)
+			if err != nil {
+				a.toast(a.trfPeek("toast.connectFail", machine.Alias, err.Error()))
+				if res.Listing.Path != "" {
+					a.applyRemoteListing(sid, res.Listing)
+				}
+				return
+			}
+			a.applyRemoteListing(sid, res.Listing)
+			a.toast(a.trPeek("toast.reconnected"))
 		})
 	}()
 }
@@ -111,19 +184,17 @@ func (a *appModel) loadRemote(sessionID, dir string) {
 				a.remote.errText.Set(err.Error())
 				return
 			}
-			a.applyRemoteListing(res)
+			a.applyRemoteListing(sessionID, res)
 		})
 	}()
 }
 
-func (a *appModel) applyRemoteListing(res ftpapp.ListResult) {
-	a.remote.path.Set(res.Path)
-	a.remote.parentPath.Set(res.Parent)
-	if !a.remote.editingPath.Peek() {
-		a.remote.draftPath.Set(res.Path)
+func (a *appModel) applyRemoteListing(sessionID string, res ftpapp.ListResult) {
+	a.remoteLoadedSession.Set(sessionID)
+	a.remote.applyListing(res)
+	if res.HighlightPath != "" {
+		a.scheduleScrollTo(a.remote, res.HighlightPath)
 	}
-	a.remote.entries.Set(res.Entries)
-	a.remote.clearSelection()
 }
 
 func (a *appModel) disconnectSession(sessionID string) {
@@ -131,6 +202,7 @@ func (a *appModel) disconnectSession(sessionID string) {
 		_ = a.svc.DisconnectSession(sessionID)
 		a.post(func() {
 			if a.activeSessionID.Peek() == sessionID {
+				a.remoteLoadedSession.Set("")
 				a.remote.path.Set("")
 				a.remote.parentPath.Set("")
 				a.remote.draftPath.Set("")
@@ -147,6 +219,7 @@ func (a *appModel) disconnectMachine(machineID string) {
 		_ = a.svc.DisconnectMachine(machineID)
 		a.post(func() {
 			if a.activeMachineID.Peek() == machineID {
+				a.remoteLoadedSession.Set("")
 				a.remote.path.Set("")
 				a.remote.parentPath.Set("")
 				a.remote.draftPath.Set("")
@@ -185,6 +258,7 @@ func (a *appModel) deleteMachine(m ftpapp.Machine) {
 			if a.activeMachineID.Peek() == m.ID {
 				a.activeMachineID.Set("")
 				a.activeSessionID.Set("")
+				a.remoteLoadedSession.Set("")
 				a.remote.path.Set("")
 				a.remote.parentPath.Set("")
 				a.remote.draftPath.Set("")
@@ -208,6 +282,7 @@ func (a *appModel) deletePresetFolder(m ftpapp.Machine, f ftpapp.PresetFolder) {
 			a.replaceMachine(updated)
 			if a.activeSessionID.Peek() == f.ID {
 				a.activeSessionID.Set("")
+				a.remoteLoadedSession.Set("")
 				a.remote.path.Set("")
 				a.remote.parentPath.Set("")
 				a.remote.draftPath.Set("")
@@ -395,5 +470,91 @@ func (a *appModel) clearFinishedTransfers() {
 	go func() {
 		rem := a.svc.ClearFinishedTransfers()
 		a.post(func() { a.transfers.Set(rem) })
+	}()
+}
+
+// revealTransferTask navigates to a transfer task's destination directory and highlights
+// the transferred file (local pane for downloads, remote pane for uploads).
+func (a *appModel) revealTransferTask(task ftpapp.TransferTask) {
+	if task.TargetPath == "" {
+		return
+	}
+	if task.Direction == ftpapp.TransferDownload {
+		a.activePane.Set(sideLocal)
+		a.loadLocal(task.TargetPath)
+		return
+	}
+
+	a.activePane.Set(sideRemote)
+	activeSID := a.activeSessionID.Peek()
+	if task.SessionID != "" && task.SessionID == activeSID && a.remoteConnectedPeek() {
+		a.loadRemote(activeSID, task.TargetPath)
+		return
+	}
+	if task.SessionID == "" && task.MachineID == a.activeMachineID.Peek() && activeSID != "" && a.remoteConnectedPeek() {
+		a.loadRemote(activeSID, task.TargetPath)
+		return
+	}
+
+	var machine ftpapp.Machine
+	var found bool
+	for _, m := range a.machines.Peek() {
+		if m.ID == task.MachineID {
+			machine = m
+			found = true
+			break
+		}
+	}
+	if !found {
+		if activeSID != "" && a.remoteConnectedPeek() {
+			a.loadRemote(activeSID, task.TargetPath)
+		}
+		return
+	}
+
+	sid := task.SessionID
+	if sid == "" {
+		for _, f := range machine.Folders {
+			if st, ok := a.connections.Peek()[f.ID]; ok && st.Status == ftpapp.StatusConnected {
+				sid = f.ID
+				break
+			}
+		}
+		if sid == "" && len(machine.Folders) > 0 {
+			sid = machine.Folders[0].ID
+		}
+	}
+	if sid == "" {
+		return
+	}
+
+	a.activeMachineID.Set(machine.ID)
+	a.activeSessionID.Set(sid)
+	nextFolders := maps.Clone(a.activeFolderByMachine.Peek())
+	if nextFolders == nil {
+		nextFolders = map[string]string{}
+	}
+	nextFolders[machine.ID] = sid
+	a.activeFolderByMachine.Set(nextFolders)
+	a.remote.loading.Set(true)
+	a.remote.errText.Set("")
+
+	go func() {
+		res, err := a.svc.ConnectSession(context.Background(), machine.ID, sid, task.TargetPath)
+		a.post(func() {
+			if a.activeSessionID.Peek() != sid {
+				return
+			}
+			a.remote.loading.Set(false)
+			if err != nil {
+				a.remote.errText.Set(err.Error())
+				a.toast(a.trfPeek("toast.connectFail", machine.Alias, err.Error()))
+				if res.Listing.Path != "" {
+					a.applyRemoteListing(sid, res.Listing)
+				}
+				return
+			}
+			a.applyRemoteListing(sid, res.Listing)
+		})
 	}()
 }

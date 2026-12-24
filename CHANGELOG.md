@@ -1,5 +1,21 @@
 # Changelog
 
+## v0.3.0
+
+### What's New
+- **Connection Health Check & Smart Reconnect**: Automatically probes active remote sessions every 10 seconds. When a connection drops, the sidebar status dot switches from green to red and the remote pane blurs with a **Reconnect** overlay that reconnects directly to your last visited directory rather than resetting to the sidebar preset folder.
+- **Close Window to Tray**: Added **When closing window** (`Quit` / `Minimize to tray`, default `Quit`) in **Settings → General**, with a native system tray icon and context menu (**Open Ginkgo** / **Quit**).
+- **File Path Navigation Highlight**: Entering an existing local or remote file path in the path bar jumps to its parent folder, highlights the file, and scrolls it into view.
+- **Reveal from Transfer Queue**: Double-clicking a task in the transfer queue jumps to its destination folder and highlights the file (local pane for downloads, remote pane for uploads).
+
+### Fixes
+- **Transfer Cancellation**: Fixed clicking Cancel on an active upload or download appearing unresponsive—cancellation now immediately marks the task as canceled and aborts underlying FTP/FTPS sockets and SFTP file handles.
+
+### Downloads
+- **macOS (Apple Silicon)**: `ginkgo-0.3.0-macos-arm64.dmg`
+- **Windows (x64)**: `ginkgo-0.3.0-windows-amd64.exe`
+- **Linux (x64)**: `ginkgo-0.3.0-linux-amd64.zip`
+
 ## v0.2.3
 
 ### Fixes
