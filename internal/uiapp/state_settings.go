@@ -179,9 +179,6 @@ func (a *appModel) toggleWSLCLI(distro string) {
 
 func (a *appModel) applyCLIOpenTarget(target ftpapp.CLIOpenTarget) {
 	a.post(func() {
-		if target.LocalPath != "" {
-			a.loadLocal(target.LocalPath)
-		}
 		if target.MachineID != "" {
 			for _, m := range a.machines.Peek() {
 				if m.ID != target.MachineID {
@@ -205,6 +202,9 @@ func (a *appModel) applyCLIOpenTarget(target ftpapp.CLIOpenTarget) {
 				}
 				break
 			}
+		}
+		if target.LocalPath != "" {
+			a.loadLocal(target.LocalPath)
 		}
 		a.showMainWindow()
 	})

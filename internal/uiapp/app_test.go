@@ -58,6 +58,11 @@ func TestNativeUIWorkflows(t *testing.T) {
 		copiedPaths = append([]string(nil), paths...)
 		return nil
 	}
+	revealedCh := make(chan string, 1)
+	app.revealLocalFn = func(p string) error {
+		revealedCh <- p
+		return nil
+	}
 	tt := ui.NewTester(app.view, 1180, 760)
 	defer tt.Close()
 	tt.Frame()
@@ -101,6 +106,22 @@ func TestNativeUIWorkflows(t *testing.T) {
 	tt.Frame()
 	if len(copiedPaths) != 1 || copiedPaths[0] != helloEntry.Path {
 		t.Fatalf("expected copiedPaths=[%q], got %v", helloEntry.Path, copiedPaths)
+	}
+
+	// Right-clicking a local file shows '打开文件所在目录' and reveals it in OS file manager.
+	if err := tt.RightClick("hello.txt"); err != nil {
+		t.Fatalf("failed to right-click hello.txt: %v", err)
+	}
+	if err := tt.ChooseMenuItem("打开文件所在目录"); err != nil {
+		t.Fatalf("failed to choose reveal local item menu: %v", err)
+	}
+	select {
+	case got := <-revealedCh:
+		if got != helloEntry.Path {
+			t.Fatalf("expected revealed path %q, got %q", helloEntry.Path, got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for revealLocalFn to be invoked")
 	}
 
 	// Open & submit ZIP modal creates hello.zip in place.
@@ -660,6 +681,134 @@ func TestRemoteDisconnectBlurAndReconnectToLastDir(t *testing.T) {
 		tasks := app.transfers.Peek()
 		_, hasCanceled := tt.Find("已取消")
 		return len(tasks) > 0 && tasks[0].Status == ftpapp.TransferCanceled && hasCanceled
+	})
+
+	if untracked := tt.Untracked(); len(untracked) > 0 {
+		t.Fatalf("unexpected untracked signal reads: %v", untracked)
+	}
+	if static := tt.StaticEffects(); len(static) > 0 {
+		t.Fatalf("unexpected static effects: %v", static)
+	}
+}
+
+func TestSessionInheritsAndRemembersLocalDir(t *testing.T) {
+	cfgDir := t.TempDir()
+	baseLocal := t.TempDir()
+	dirX := filepath.Join(baseLocal, "dirX")
+	dirY := filepath.Join(baseLocal, "dirY")
+	dirZ := filepath.Join(baseLocal, "dirZ")
+	for _, d := range []string{dirX, dirY, dirZ} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var app *appModel
+	svc, err := ftpapp.NewService(ftpapp.ServiceOptions{
+		ConfigDir:     cfgDir,
+		ProbeInterval: -1,
+		OnConnection: func(st ftpapp.ConnectionState) {
+			if app != nil {
+				app.onConnectionEvent(st)
+			}
+		},
+		Dial: func(_ context.Context, _ ftpapp.Machine) (ftpapp.RemoteClient, error) {
+			return &fakeUIRemoteClient{homeDir: "/home/dev"}, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+
+	if _, err := svc.SetDefaultLocalDir(dirX); err != nil {
+		t.Fatal(err)
+	}
+	m, err := svc.AddMachine(ftpapp.AddMachineRequest{
+		Alias:      "会话主机",
+		Protocol:   ftpapp.ProtocolSFTP,
+		Host:       "10.0.0.8",
+		DefaultDir: "/home/dev",
+		FolderName: "目录A",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err = svc.AddPresetFolder(m.ID, "目录B", "/home/dev/sub")
+	if err != nil {
+		t.Fatal(err)
+	}
+	folderA := m.Folders[0]
+	folderB := m.Folders[1]
+
+	app = newAppModel(svc)
+	tt := ui.NewTester(app.view, 1180, 760)
+	defer tt.Close()
+	tt.Frame()
+
+	waitUntil := func(desc string, cond func() bool) {
+		t.Helper()
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			tt.Frame()
+			if cond() {
+				return
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for %s (local=%q remote=%q)", desc, app.local.path.Peek(), app.remote.path.Peek())
+	}
+
+	// Start at local dir X.
+	if app.local.path.Peek() != dirX {
+		t.Fatalf("expected initial local dir %q, got %q", dirX, app.local.path.Peek())
+	}
+
+	// 1. Connect to A (new session): inherits X, then user navigates local pane to Y.
+	app.selectFolder(m, folderA)
+	waitUntil("connect A", func() bool {
+		return app.activeSessionID.Peek() == folderA.ID && app.remote.path.Peek() == "/home/dev" && app.remoteConnectedPeek()
+	})
+	if app.local.path.Peek() != dirX {
+		t.Fatalf("expected session A to inherit dirX %q, got %q", dirX, app.local.path.Peek())
+	}
+	app.loadLocal(dirY)
+	waitUntil("local navigate to Y on session A", func() bool {
+		return app.local.path.Peek() == dirY
+	})
+
+	// 2. Connect to B (new session): inherits current local dir Y, then user navigates local pane to Z.
+	app.selectFolder(m, folderB)
+	waitUntil("connect B", func() bool {
+		return app.activeSessionID.Peek() == folderB.ID && app.remote.path.Peek() == "/home/dev/sub" && app.remoteConnectedPeek()
+	})
+	if app.local.path.Peek() != dirY {
+		t.Fatalf("expected new session B to inherit dirY %q, got %q", dirY, app.local.path.Peek())
+	}
+	app.loadLocal(dirZ)
+	waitUntil("local navigate to Z on session B", func() bool {
+		return app.local.path.Peek() == dirZ
+	})
+
+	// 3. Switch back to A -> left pane restores Y; switch back to B -> left pane restores Z.
+	app.selectFolder(m, folderA)
+	waitUntil("switch back to A restores dirY", func() bool {
+		return app.activeSessionID.Peek() == folderA.ID && app.local.path.Peek() == dirY && app.remote.path.Peek() == "/home/dev"
+	})
+	app.selectFolder(m, folderB)
+	waitUntil("switch back to B restores dirZ", func() bool {
+		return app.activeSessionID.Peek() == folderB.ID && app.local.path.Peek() == dirZ && app.remote.path.Peek() == "/home/dev/sub"
+	})
+
+	// 4. Disconnect A, then open A again while currently at Z -> new session A inherits Z!
+	app.disconnectSession(folderA.ID)
+	waitUntil("A disconnected", func() bool {
+		st := app.connections.Peek()[folderA.ID]
+		return st.Status == ftpapp.StatusDisconnected
+	})
+	app.selectFolder(m, folderA)
+	waitUntil("fresh session A inherits current dirZ", func() bool {
+		return app.activeSessionID.Peek() == folderA.ID && app.remoteConnectedPeek() && app.local.path.Peek() == dirZ
 	})
 
 	if untracked := tt.Untracked(); len(untracked) > 0 {

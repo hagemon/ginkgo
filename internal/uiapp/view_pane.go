@@ -766,6 +766,9 @@ func (a *appModel) filePaneView(p *paneState) {
 									m.Item(a.trPeek("menu.paste")).OnClick(func() { a.pasteInto(p.side, p.path.Peek()) })
 									m.Separator()
 								}
+								if p.side == sideLocal {
+									m.Item(a.trPeek("menu.revealLocal")).OnClick(func() { a.openLocalFile(p.path.Peek()) })
+								}
 								m.Item(a.trPeek("menu.newFolder")).OnClick(func() { a.openMkdirModal(p.side) })
 								m.Item(a.trPeek("menu.refresh")).OnClick(refresh)
 							}).Children(func() {
@@ -801,6 +804,9 @@ func (a *appModel) filePaneView(p *paneState) {
 								if a.canPastePeek() {
 									m.Item(a.trPeek("menu.paste")).OnClick(func() { a.pasteInto(p.side, p.path.Peek()) })
 									m.Separator()
+								}
+								if p.side == sideLocal {
+									m.Item(a.trPeek("menu.revealLocal")).OnClick(func() { a.openLocalFile(p.path.Peek()) })
 								}
 								m.Item(a.trPeek("menu.newFolder")).OnClick(func() { a.openMkdirModal(p.side) })
 								m.Item(a.trPeek("menu.refresh")).OnClick(refresh)
@@ -1041,6 +1047,10 @@ func (a *appModel) fileEntryRowView(
 			targets := p.selectedEntriesFor(entry)
 			if p.side == sideRemote && len(targets) == 1 && !targets[0].IsDir {
 				m.Item(a.trPeek("menu.preview")).OnClick(func() { a.previewRemoteFile(targets[0]) })
+			}
+			if p.side == sideLocal && len(targets) == 1 {
+				m.Item(a.trPeek("menu.revealLocal")).OnClick(func() { a.revealLocalItem(targets[0].Path) })
+				m.Separator()
 			}
 			m.Item(a.trPeek("menu.copy")).OnClick(func() { a.copyEntries(p.side, targets) })
 			m.Item(a.trPeek("menu.cut")).OnClick(func() { a.cutEntries(p.side, targets) })

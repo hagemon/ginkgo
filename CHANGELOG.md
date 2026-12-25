@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.3.1
+
+### What's New
+- **Per-Session Local Directory Memory**: Opening a new remote session now inherits the current local folder and tracks its local path independently. Switching between connected (or reconnecting) remote sessions automatically restores each session's paired local directory, and disconnecting resets it cleanly for the next connection.
+- **Reveal in File Manager**: Added **Reveal in File Manager** (`打开文件所在目录`) to the local pane context menu (for files, folders, and empty space) to jump straight to that location in Finder, Windows Explorer, or your Linux file manager.
+
+### Downloads
+- **macOS (Apple Silicon)**: `ginkgo-0.3.1-macos-arm64.dmg`
+- **Windows (x64)**: `ginkgo-0.3.1-windows-amd64.exe`
+- **Linux (x64)**: `ginkgo-0.3.1-linux-amd64.zip`
+
 ## v0.3.0
 
 ### What's New

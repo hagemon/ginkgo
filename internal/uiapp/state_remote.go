@@ -68,9 +68,65 @@ func (a *appModel) activeMachine() (ftpapp.Machine, bool) {
 	return ftpapp.Machine{}, false
 }
 
+func (a *appModel) isSessionTracked(sessionID string) bool {
+	if sessionID == "" {
+		return false
+	}
+	_, ok := a.sessionLocalDirs[sessionID]
+	return ok
+}
+
+// switchSessionLocalDir persists the outgoing session's local directory and either
+// restores the target session's paired local directory (for an existing session) or
+// inherits the current local directory (for a brand-new session).
+func (a *appModel) switchSessionLocalDir(prevSID, nextSID string) {
+	curLocal := strings.TrimSpace(a.local.path.Peek())
+	if prevSID != "" && prevSID != nextSID && curLocal != "" && a.isSessionTracked(prevSID) {
+		a.sessionLocalDirs[prevSID] = curLocal
+	}
+	if nextSID == "" {
+		return
+	}
+	st, hasConn := a.connections.Peek()[nextSID]
+	isExisting := hasConn && (st.Status == ftpapp.StatusConnected || st.Status == ftpapp.StatusLost || st.Status == ftpapp.StatusConnecting)
+	if isExisting {
+		if savedLocal, ok := a.sessionLocalDirs[nextSID]; ok && savedLocal != "" {
+			if savedLocal != curLocal {
+				a.loadLocal(savedLocal)
+			}
+			return
+		}
+	}
+	if curLocal != "" {
+		a.sessionLocalDirs[nextSID] = curLocal
+	}
+}
+
+func (a *appModel) clearSessionLocalDir(sessionID string) {
+	delete(a.sessionLocalDirs, sessionID)
+}
+
+func (a *appModel) clearMachineSessionLocalDirs(machineID string) {
+	for _, m := range a.machines.Peek() {
+		if m.ID == machineID {
+			for _, f := range m.Folders {
+				delete(a.sessionLocalDirs, f.ID)
+			}
+			break
+		}
+	}
+	for sid, st := range a.connections.Peek() {
+		if st.MachineID == machineID {
+			delete(a.sessionLocalDirs, sid)
+		}
+	}
+}
+
 func (a *appModel) selectFolder(machine ftpapp.Machine, folder ftpapp.PresetFolder) {
+	prevSID := a.activeSessionID.Peek()
 	a.activeMachineID.Set(machine.ID)
 	a.activeSessionID.Set(folder.ID)
+	a.switchSessionLocalDir(prevSID, folder.ID)
 	nextFolders := maps.Clone(a.activeFolderByMachine.Peek())
 	if nextFolders == nil {
 		nextFolders = map[string]string{}
@@ -92,6 +148,12 @@ func (a *appModel) selectFolder(machine ftpapp.Machine, folder ftpapp.PresetFold
 	go func() {
 		res, err := a.svc.ConnectSession(context.Background(), machine.ID, folder.ID, targetPath)
 		a.post(func() {
+			if err != nil {
+				st := a.connections.Peek()[folder.ID]
+				if st.Status != ftpapp.StatusConnected && st.Status != ftpapp.StatusLost {
+					a.clearSessionLocalDir(folder.ID)
+				}
+			}
 			if a.activeSessionID.Peek() != folder.ID {
 				return
 			}
@@ -198,9 +260,11 @@ func (a *appModel) applyRemoteListing(sessionID string, res ftpapp.ListResult) {
 }
 
 func (a *appModel) disconnectSession(sessionID string) {
+	a.clearSessionLocalDir(sessionID)
 	go func() {
 		_ = a.svc.DisconnectSession(sessionID)
 		a.post(func() {
+			a.clearSessionLocalDir(sessionID)
 			if a.activeSessionID.Peek() == sessionID {
 				a.remoteLoadedSession.Set("")
 				a.remote.path.Set("")
@@ -215,9 +279,11 @@ func (a *appModel) disconnectSession(sessionID string) {
 }
 
 func (a *appModel) disconnectMachine(machineID string) {
+	a.clearMachineSessionLocalDirs(machineID)
 	go func() {
 		_ = a.svc.DisconnectMachine(machineID)
 		a.post(func() {
+			a.clearMachineSessionLocalDirs(machineID)
 			if a.activeMachineID.Peek() == machineID {
 				a.remoteLoadedSession.Set("")
 				a.remote.path.Set("")
@@ -253,6 +319,7 @@ func (a *appModel) deleteMachine(m ftpapp.Machine) {
 				a.toast(err.Error())
 				return
 			}
+			a.clearMachineSessionLocalDirs(m.ID)
 			next := slices.DeleteFunc(slices.Clone(a.machines.Peek()), func(x ftpapp.Machine) bool { return x.ID == m.ID })
 			a.machines.Set(next)
 			if a.activeMachineID.Peek() == m.ID {
@@ -279,6 +346,7 @@ func (a *appModel) deletePresetFolder(m ftpapp.Machine, f ftpapp.PresetFolder) {
 				a.toast(err.Error())
 				return
 			}
+			a.clearSessionLocalDir(f.ID)
 			a.replaceMachine(updated)
 			if a.activeSessionID.Peek() == f.ID {
 				a.activeSessionID.Set("")
@@ -528,8 +596,10 @@ func (a *appModel) revealTransferTask(task ftpapp.TransferTask) {
 		return
 	}
 
+	prevSID := a.activeSessionID.Peek()
 	a.activeMachineID.Set(machine.ID)
 	a.activeSessionID.Set(sid)
+	a.switchSessionLocalDir(prevSID, sid)
 	nextFolders := maps.Clone(a.activeFolderByMachine.Peek())
 	if nextFolders == nil {
 		nextFolders = map[string]string{}

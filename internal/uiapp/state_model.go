@@ -77,6 +77,7 @@ type appModel struct {
 	activeSessionID       *ui.Signal[string]
 	remoteLoadedSession   *ui.Signal[string]
 	activeFolderByMachine *ui.Signal[map[string]string]
+	sessionLocalDirs      map[string]string
 
 	// Panes & layout
 	local        *paneState
@@ -150,6 +151,7 @@ type appModel struct {
 	copyFilesFn    func(paths ...string) error
 	readFilesFn    func() ([]string, error)
 	openPreviewFn  func(localPath, titlePrefix string) error
+	revealLocalFn  func(path string) error
 	previewLoading *ui.Set[string]
 
 	// Unified confirmation modal (used for all delete actions & file overwrite prompts)
@@ -211,6 +213,7 @@ func newAppModel(svc *ftpapp.Service) *appModel {
 		activeSessionID:       ui.NewSignal(""),
 		remoteLoadedSession:   ui.NewSignal(""),
 		activeFolderByMachine: ui.NewSignalFunc(map[string]string{}, nil),
+		sessionLocalDirs:      map[string]string{},
 		local:                 newPaneState(sideLocal),
 		remote:                newPaneState(sideRemote),
 		activePane:            ui.NewSignal(sideLocal),
@@ -272,6 +275,7 @@ func newAppModel(svc *ftpapp.Service) *appModel {
 		copyFilesFn:    mygo.Clipboard.WriteFiles,
 		readFilesFn:    mygo.Clipboard.ReadFiles,
 		openPreviewFn:  platform.OpenPreviewFile,
+		revealLocalFn:  mygo.Shell.RevealItem,
 		previewLoading: ui.NewSet[string](),
 
 		confirmOpen:     ui.NewSignal(false),

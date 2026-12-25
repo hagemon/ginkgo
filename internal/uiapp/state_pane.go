@@ -33,6 +33,7 @@ type paneState struct {
 	completions       *ui.Signal[[]string]
 	compIndex         *ui.Signal[int]
 	compSeq           uint64
+	loadSeq           uint64
 	suppressSelectAll bool
 	pathInput         *ui.TextInputElement
 	fileList          *ui.ListElement[ftpapp.FileEntry, string]
@@ -316,17 +317,26 @@ func (a *appModel) scheduleScrollTo(p *paneState, targetPath string) {
 }
 
 func (a *appModel) loadLocal(dir string) {
+	a.local.loadSeq++
+	seq := a.local.loadSeq
+	ownerSID := a.activeSessionID.Peek()
 	a.local.loading.Set(true)
 	a.local.errText.Set("")
 	go func() {
 		res, err := a.svc.ListLocal(dir)
 		a.post(func() {
+			if a.local.loadSeq != seq {
+				return
+			}
 			a.local.loading.Set(false)
 			if err != nil {
 				a.local.errText.Set(err.Error())
 				return
 			}
 			a.local.applyListing(res)
+			if ownerSID != "" && a.activeSessionID.Peek() == ownerSID && a.isSessionTracked(ownerSID) {
+				a.sessionLocalDirs[ownerSID] = res.Path
+			}
 			if res.HighlightPath != "" {
 				a.scheduleScrollTo(a.local, res.HighlightPath)
 			}
@@ -375,6 +385,23 @@ func (a *appModel) openLocalFile(filePath string) {
 	}
 	go func() {
 		if err := mygo.Shell.OpenPath(filePath); err != nil {
+			a.post(func() { a.toast(err.Error()) })
+		}
+	}()
+}
+
+func (a *appModel) revealLocalItem(filePath string) {
+	if filePath == "" {
+		return
+	}
+	a.mu.Lock()
+	fn := a.revealLocalFn
+	a.mu.Unlock()
+	if fn == nil {
+		fn = mygo.Shell.RevealItem
+	}
+	go func() {
+		if err := fn(filePath); err != nil {
 			a.post(func() { a.toast(err.Error()) })
 		}
 	}()
