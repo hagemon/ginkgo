@@ -1,6 +1,8 @@
 package uiapp
 
 import (
+	"runtime"
+
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -197,7 +199,11 @@ func (a *appModel) settingsGeneralPage() {
 			s.Shrink(0),
 		).Children(func() {
 			a.closeActionSegBtn("quit", "settings.closeQuit")
-			a.closeActionSegBtn("tray", "settings.closeTray")
+			if runtime.GOOS == "darwin" {
+				a.closeActionSegBtn("tray", "settings.closeDock")
+			} else {
+				a.closeActionSegBtn("tray", "settings.closeTray")
+			}
 		})
 	})
 

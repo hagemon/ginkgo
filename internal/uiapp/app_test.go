@@ -7,6 +7,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"testing"
 	"time"
@@ -225,8 +226,12 @@ func TestNativeUIWorkflows(t *testing.T) {
 	if _, ok := tt.Find("关闭窗口时"); !ok {
 		t.Fatal("expected '关闭窗口时' setting in General settings tab")
 	}
-	if err := tt.Click("最小化到托盘"); err != nil {
-		t.Fatalf("failed to click minimize-to-tray option: %v", err)
+	hideLabel := "最小化到托盘"
+	if runtime.GOOS == "darwin" {
+		hideLabel = "最小化到 Dock"
+	}
+	if err := tt.Click(hideLabel); err != nil {
+		t.Fatalf("failed to click minimize-to-tray/dock option: %v", err)
 	}
 	tt.Frame()
 	if app.closeAction.Peek() != "tray" {
@@ -235,6 +240,10 @@ func TestNativeUIWorkflows(t *testing.T) {
 	trayMenu := app.buildTrayMenu()
 	if items := trayMenu.Items(); len(items) != 3 || items[0].Label != "打开 Ginkgo" || items[2].Label != "退出" {
 		t.Fatalf("unexpected tray menu items: %+v", items)
+	}
+	dockMenu := app.buildDockMenu()
+	if items := dockMenu.Items(); len(items) != 1 || items[0].Label != "打开 Ginkgo" {
+		t.Fatalf("unexpected dock menu items: %+v", items)
 	}
 	if err := tt.Click("直接退出"); err != nil {
 		t.Fatalf("failed to click quit-on-close option: %v", err)

@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.3.2
+
+### Improvements
+- **macOS Dock-Only Background Mode**: Removed the top menu bar tray icon on macOS—when **Minimize to Dock** is enabled in **Settings → General**, closing the window keeps Ginkgo running solely in the Dock (click the Dock icon to reopen, or right-click the Dock icon to open or quit). Windows and Linux continue to use the system tray icon as before.
+
+### Downloads
+- **macOS (Apple Silicon)**: `ginkgo-0.3.2-macos-arm64.dmg`
+- **Windows (x64)**: `ginkgo-0.3.2-windows-amd64.exe`
+- **Linux (x64)**: `ginkgo-0.3.2-linux-amd64.zip`
+
 ## v0.3.1
 
 ### What's New

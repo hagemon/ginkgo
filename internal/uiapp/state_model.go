@@ -2,6 +2,7 @@ package uiapp
 
 import (
 	"maps"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -389,12 +390,36 @@ func (a *appModel) buildTrayMenu() *mygo.Menu {
 	})
 }
 
+func (a *appModel) buildDockMenu() *mygo.Menu {
+	// macOS automatically appends "Quit" at the bottom of the Dock right-click menu.
+	return mygo.NewMenu([]*mygo.MenuItem{
+		{
+			ID:    "open",
+			Label: a.trPeek("tray.open"),
+			Click: func(_ *mygo.MenuItem, _ *mygo.Window) { a.showMainWindow() },
+		},
+	})
+}
+
 func (a *appModel) syncTray() {
 	a.mu.Lock()
 	hasWin := a.win != nil
 	existing := a.tray
 	a.mu.Unlock()
 	if !hasWin {
+		return
+	}
+
+	// On macOS, keep the app solely in the Dock (never add a top menu bar icon).
+	if runtime.GOOS == "darwin" {
+		if existing != nil {
+			a.destroyTray()
+		}
+		if a.closeAction.Peek() == "tray" {
+			mygo.App.Dock.SetMenu(a.buildDockMenu())
+		} else {
+			mygo.App.Dock.SetMenu(nil)
+		}
 		return
 	}
 
