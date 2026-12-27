@@ -238,7 +238,7 @@ func (a *appModel) settingsGeneralPage() {
 						OnClick(a.installUpdateAndRestart).
 						Children(func() {
 							ui.Show(a.updateInstalling, func() {
-								pixelSpinner(3.5)
+								pixelSpinnerOnAccent(3.5)
 							})
 							ui.Text(func() string {
 								if a.updateInstalling.Get() {
@@ -248,7 +248,7 @@ func (a *appModel) settingsGeneralPage() {
 									return a.tr("settings.updating")
 								}
 								return a.tr("settings.updateNow")
-							})
+							}).Style(s.SingleLine(true))
 						})
 
 					ui.Show(func() bool { return !a.updateInstalling.Get() }, func() {
@@ -270,7 +270,7 @@ func (a *appModel) settingsGeneralPage() {
 								return a.tr("settings.checking")
 							}
 							return a.tr("settings.checkUpdate")
-						})
+						}).Style(s.SingleLine(true))
 					})
 			},
 		)

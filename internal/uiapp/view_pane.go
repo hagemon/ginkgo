@@ -880,7 +880,7 @@ func (a *appModel) filePaneView(p *paneState) {
 							Children(func() {
 								ui.Show(
 									isRemoteReconnecting,
-									func() { pixelSpinner(3.5) },
+									func() { pixelSpinnerOnAccent(3.5) },
 									func() { ui.Icon(icRefresh).Style(s.Size(13, 13), s.TextColor(colWhite)) },
 								)
 								ui.Text(func() string {

@@ -44,6 +44,7 @@ var (
 	colOverlay       = s.LightDark(s.RGBA(15, 16, 28, 0.24), s.RGBA(0, 0, 0, 0.54))
 	colPopoverBG     = s.LightDark(s.Hex("#ffffff"), s.Hex("#24242c"))
 	colWhite         = s.Hex("#ffffff")
+	colWhiteFaint    = s.RGBA(255, 255, 255, 0.22)
 	colTransparent   = s.RGBA(0, 0, 0, 0)
 	colRowSelShadow  = s.LightDark(s.RGBA(20, 20, 50, 0.08), s.RGBA(0, 0, 0, 0.28))
 	colModalShadow   = s.LightDark(s.RGBA(15, 18, 38, 0.18), s.RGBA(0, 0, 0, 0.55))
@@ -126,7 +127,7 @@ var (
 		s.Cursor(s.CursorPointer),
 		s.Hover(s.Opacity(0.92)),
 		s.Pressed(s.Opacity(0.84)),
-		s.Disabled(s.Opacity(0.45)),
+		s.Disabled(s.Opacity(0.68), s.Cursor(s.CursorDefault)),
 	)
 
 	stSecondaryBtn = s.Of(
@@ -145,6 +146,7 @@ var (
 		s.Cursor(s.CursorPointer),
 		s.Hover(s.Background(colControlHover)),
 		s.Pressed(s.Background(colRowPressed)),
+		s.Disabled(s.Opacity(0.55), s.Cursor(s.CursorDefault)),
 	)
 
 	stFieldInput = s.Of(

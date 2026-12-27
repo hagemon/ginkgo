@@ -255,7 +255,14 @@ func TestNativeUIWorkflows(t *testing.T) {
 	if _, ok := tt.Find("当前版本 v" + appVersion); !ok {
 		t.Fatalf("expected single-row current version label v%s in General settings tab", appVersion)
 	}
-	// When an update is detected, the row switches to "检测到新版本 vX" + "立即更新", and dismissing restores it.
+	chkBox, ok := tt.Find("检查更新")
+	if !ok {
+		t.Fatal("expected '检查更新' button in General settings tab")
+	}
+	// Simulate checking -> update available -> installing -> dismissed.
+	app.updateChecking.Set(true)
+	tt.Frame()
+	app.updateChecking.Set(false)
 	app.updateResult.Set(ftpapp.UpdateCheckResult{
 		Checked:        true,
 		HasUpdate:      true,
@@ -267,9 +274,56 @@ func TestNativeUIWorkflows(t *testing.T) {
 	if _, ok := tt.Find("检测到新版本 v0.9.0"); !ok {
 		t.Fatal("expected '检测到新版本 v0.9.0' when update is available")
 	}
-	if _, ok := tt.Find("立即更新"); !ok {
+	updBtnBox, ok := tt.Find("立即更新")
+	if !ok {
 		t.Fatal("expected '立即更新' button when update is available")
 	}
+	dismissBox, ok := tt.Find("暂不更新")
+	if !ok {
+		t.Fatal("expected '暂不更新' dismiss button when update is available")
+	}
+	// Right edge of the update controls must stay flush with the idle check button,
+	// and the update button width must match the idle 4-char button (no phantom spinner gap).
+	if diff := (dismissBox.X + dismissBox.W) - (chkBox.X + chkBox.W); diff < -1 || diff > 1 {
+		t.Fatalf("expected update row right edge aligned with idle button: dismissRight=%.2f chkRight=%.2f", dismissBox.X+dismissBox.W, chkBox.X+chkBox.W)
+	}
+	if diff := updBtnBox.W - chkBox.W; diff < -2 || diff > 2 {
+		t.Fatalf("expected update button width to match 4-char check button without phantom left gap: upd=%.2f chk=%.2f", updBtnBox.W, chkBox.W)
+	}
+	// While installing, the button aligns flush right and renders a visible high-contrast white spinner
+	// to the left of the progress label (instead of invisible accent-on-accent pixels).
+	app.updateInstalling.Set(true)
+	app.updateProgress.Set(42)
+	tt.Frame()
+	instBtnBox, ok := tt.Find("立即更新")
+	if !ok {
+		t.Fatal("expected update button during install")
+	}
+	instTxtBox, ok := tt.Find("下载中 42%")
+	if !ok {
+		t.Fatal("expected '下载中 42%' label during install")
+	}
+	if diff := (instBtnBox.X + instBtnBox.W) - (chkBox.X + chkBox.W); diff < -1 || diff > 1 {
+		t.Fatalf("expected installing button right edge aligned: instRight=%.2f chkRight=%.2f", instBtnBox.X+instBtnBox.W, chkBox.X+chkBox.W)
+	}
+	img := tt.Image()
+	brightSpinnerPixels := 0
+	for y := int(instBtnBox.Y) + 4; y < int(instBtnBox.Y+instBtnBox.H)-4; y++ {
+		for x := int(instBtnBox.X) + 8; x < int(instTxtBox.X)-2; x++ {
+			c := img.RGBAAt(x, y)
+			// White spinner head over blue button yields high red/green channel (> 200),
+			// whereas the old blue-on-blue spinner stayed below ~185 in red/green.
+			if c.R > 210 && c.G > 215 && c.B > 235 {
+				brightSpinnerPixels++
+			}
+		}
+	}
+	if brightSpinnerPixels < 8 {
+		t.Fatalf("expected visible white pixel spinner inside accent update button, found only %d bright pixels", brightSpinnerPixels)
+	}
+	app.updateInstalling.Set(false)
+	app.updateProgress.Set(0)
+	tt.Frame()
 	if err := tt.Click("暂不更新"); err != nil {
 		t.Fatalf("failed to dismiss update prompt: %v", err)
 	}

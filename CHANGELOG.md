@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.3.3
+
+### Fixes
+- **Primary Button Loading Spinner Visibility**: Fixed the 3×3 pixel loading spinner appearing invisible inside accent-colored primary buttons (such as **Update Now** while downloading/installing an update, **Create** when zipping files, and **Reconnect** when restoring a dropped connection), which previously left a blank gap to the left of the button label. Accent primary buttons now render a high-contrast white pixel spinner with clearer disabled opacity in both light and dark themes.
+
+### Downloads
+- **macOS (Apple Silicon)**: `ginkgo-0.3.3-macos-arm64.dmg`
+- **Windows (x64)**: `ginkgo-0.3.3-windows-amd64.exe`
+- **Linux (x64)**: `ginkgo-0.3.3-linux-amd64.zip`
+
 ## v0.3.2
 
 ### Improvements

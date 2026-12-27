@@ -105,6 +105,16 @@ func mustIcon(svg string) *ui.SVG {
 // pixelSpinner renders a crisp retro 3x3 pixel-art chase loader in the app's
 // theme accent color. Reusable at any pixel size (e.g. 3px in sidebar, 3.5px in buttons, 7px in panes).
 func pixelSpinner(px float32) {
+	pixelSpinnerColored(px, colAccent, colChipBG)
+}
+
+// pixelSpinnerOnAccent renders the retro 3x3 pixel-art chase loader in white
+// for high-contrast visibility inside accent-colored primary buttons.
+func pixelSpinnerOnAccent(px float32) {
+	pixelSpinnerColored(px, colWhite, colWhiteFaint)
+}
+
+func pixelSpinnerColored(px float32, activeCol, idleCol s.Color) {
 	gap := max(float32(1), float32(math.Round(float64(px*0.28))))
 	phase := ui.Loop(680*time.Millisecond, ui.Linear)
 
@@ -134,15 +144,15 @@ func pixelSpinner(px float32) {
 							dist := (head - idx + 8) % 8
 							switch dist {
 							case 0:
-								return s.Of(s.Background(colAccent), s.Opacity(1))
+								return s.Of(s.Background(activeCol), s.Opacity(1))
 							case 1:
-								return s.Of(s.Background(colAccent), s.Opacity(0.74))
+								return s.Of(s.Background(activeCol), s.Opacity(0.76))
 							case 2:
-								return s.Of(s.Background(colAccent), s.Opacity(0.42))
+								return s.Of(s.Background(activeCol), s.Opacity(0.46))
 							case 3:
-								return s.Of(s.Background(colAccent), s.Opacity(0.20))
+								return s.Of(s.Background(activeCol), s.Opacity(0.24))
 							default:
-								return s.Of(s.Background(colChipBG), s.Opacity(1))
+								return s.Of(s.Background(idleCol), s.Opacity(1))
 							}
 						}),
 					)

@@ -64,7 +64,7 @@ func (a *appModel) zipModalView() {
 			OnClick(a.submitZip).
 			Children(func() {
 				ui.Show(a.zipRunning, func() {
-					pixelSpinner(3.5)
+					pixelSpinnerOnAccent(3.5)
 				})
 				ui.Text(func() string {
 					if a.zipRunning.Get() {
