@@ -1,6 +1,10 @@
 package uiapp
 
 import (
+	"bytes"
+	"image"
+	"image/draw"
+	"image/png"
 	"math"
 	"sync"
 	"time"
@@ -18,6 +22,10 @@ var (
 	logoPreviewDefault       *ui.Bitmap
 	logoPreviewDotMatrixOnce sync.Once
 	logoPreviewDotMatrix     *ui.Bitmap
+	logoTightDefaultOnce     sync.Once
+	logoTightDefaultPNG      []byte
+	logoTightDotMatrixOnce   sync.Once
+	logoTightDotMatrixPNG    []byte
 
 	icSidebar        = mustIcon(`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/></svg>`)
 	icPlus           = mustIcon(`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="M12 5v14"/></svg>`)
@@ -96,6 +104,75 @@ func getLogoPreviewDotMatrix() *ui.Bitmap {
 		}
 	})
 	return logoPreviewDotMatrix
+}
+
+// getTightLogoPNG returns a square PNG with the outer transparent macOS icon-grid
+// padding trimmed away so Windows taskbar and system tray icons fill their slots
+// at full native visual size instead of looking ~20% smaller.
+func getTightLogoPNG(name string) []byte {
+	if name == "dotmatrix" && len(logoDotMatrixPNG) > 0 {
+		logoTightDotMatrixOnce.Do(func() {
+			logoTightDotMatrixPNG = tightCropIconPNG(logoDotMatrixPNG)
+		})
+		return logoTightDotMatrixPNG
+	}
+	if len(logoPNG) == 0 {
+		return nil
+	}
+	logoTightDefaultOnce.Do(func() {
+		logoTightDefaultPNG = tightCropIconPNG(logoPNG)
+	})
+	return logoTightDefaultPNG
+}
+
+func tightCropIconPNG(raw []byte) []byte {
+	if len(raw) == 0 {
+		return raw
+	}
+	src, err := png.Decode(bytes.NewReader(raw))
+	if err != nil {
+		return raw
+	}
+	b := src.Bounds()
+	minX, minY := b.Max.X, b.Max.Y
+	maxX, maxY := b.Min.X, b.Min.Y
+	for y := b.Min.Y; y < b.Max.Y; y++ {
+		for x := b.Min.X; x < b.Max.X; x++ {
+			_, _, _, a := src.At(x, y).RGBA()
+			// Ignore faint drop-shadow pixels outside the icon squircle.
+			if a>>8 > 32 {
+				if x < minX {
+					minX = x
+				}
+				if y < minY {
+					minY = y
+				}
+				if x+1 > maxX {
+					maxX = x + 1
+				}
+				if y+1 > maxY {
+					maxY = y + 1
+				}
+			}
+		}
+	}
+	if minX >= maxX || minY >= maxY {
+		return raw
+	}
+	w, h := maxX-minX, maxY-minY
+	side := max(w, h) + 2 // 1px anti-aliasing margin on each side
+	if side >= b.Dx() && side >= b.Dy() {
+		return raw
+	}
+	dst := image.NewNRGBA(image.Rect(0, 0, side, side))
+	offX := (side - w) / 2
+	offY := (side - h) / 2
+	draw.Draw(dst, image.Rect(offX, offY, offX+w, offY+h), src, image.Pt(minX, minY), draw.Src)
+	var out bytes.Buffer
+	if err := png.Encode(&out, dst); err != nil {
+		return raw
+	}
+	return out.Bytes()
 }
 
 func mustIcon(svg string) *ui.SVG {

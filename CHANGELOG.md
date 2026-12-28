@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.3.4
+
+### Improvements
+- **Larger Windows Tray & Taskbar Icon**: Trimmed the outer macOS icon-grid transparent margin when rendering the Windows system tray and taskbar/window icons (both Default and Dot Matrix styles), making the icon fill its slot cleanly at native Windows scale without affecting macOS.
+
+### Downloads
+- **macOS (Apple Silicon)**: `ginkgo-0.3.4-macos-arm64.dmg`
+- **Windows (x64)**: `ginkgo-0.3.4-windows-amd64.exe`
+- **Linux (x64)**: `ginkgo-0.3.4-linux-amd64.zip`
+
 ## v0.3.3
 
 ### Fixes

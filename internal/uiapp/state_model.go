@@ -368,7 +368,13 @@ func (a *appModel) setCloseAction(action string) {
 }
 
 func (a *appModel) trayIconBytes() []byte {
-	if a.appIcon.Peek() == "dotmatrix" && len(logoDotMatrixPNG) > 0 {
+	name := a.appIcon.Peek()
+	if runtime.GOOS != "darwin" {
+		if tight := getTightLogoPNG(name); len(tight) > 0 {
+			return tight
+		}
+	}
+	if name == "dotmatrix" && len(logoDotMatrixPNG) > 0 {
 		return logoDotMatrixPNG
 	}
 	return logoPNG
@@ -440,8 +446,8 @@ func (a *appModel) syncTray() {
 		if err != nil {
 			return
 		}
-		if len(icon) > 0 {
-			_ = t.SetIconSize(icon, false, 18, 18)
+		if len(icon) > 0 && runtime.GOOS != "windows" {
+			_ = t.SetIconSize(icon, false, 20, 20)
 		}
 		t.OnClick(func() { a.showMainWindow() })
 		a.mu.Lock()
@@ -456,7 +462,11 @@ func (a *appModel) syncTray() {
 
 	existing.SetMenu(menu)
 	if len(icon) > 0 {
-		_ = existing.SetIconSize(icon, false, 18, 18)
+		if runtime.GOOS == "windows" {
+			_ = existing.SetIcon(icon, false)
+		} else {
+			_ = existing.SetIconSize(icon, false, 20, 20)
+		}
 	}
 }
 
@@ -507,16 +517,25 @@ func (a *appModel) applySystemAppIcon(name string, updateBundle bool) {
 	if win == nil {
 		return
 	}
+	winIcon := logoPNG
+	if name == "dotmatrix" {
+		winIcon = logoDotMatrixPNG
+	}
+	if runtime.GOOS == "windows" {
+		if tight := getTightLogoPNG(name); len(tight) > 0 {
+			winIcon = tight
+		}
+	}
 	if name == "dotmatrix" {
 		_ = mygo.App.Dock.SetIcon(logoDotMatrixPNG)
-		_ = win.SetIcon(logoDotMatrixPNG)
+		_ = win.SetIcon(winIcon)
 		if updateBundle {
 			platform.SetAppBundleIcon(logoDotMatrixPNG)
 		}
 		return
 	}
 	_ = mygo.App.Dock.SetIcon(nil)
-	_ = win.SetIcon(logoPNG)
+	_ = win.SetIcon(winIcon)
 	if updateBundle {
 		platform.SetAppBundleIcon(nil)
 	}

@@ -390,7 +390,7 @@ func Run(assets Assets, initialCLI ftpapp.CLIOpenTarget, refreshCLI bool) {
 			win.OnUnmaximize(func() { app.post(func() { app.winMaximized.Set(false) }) })
 			win.OnRestore(func() { app.post(func() { app.winMaximized.Set(win.IsMaximized()) }) })
 		}
-		if iconName := app.appIcon.Peek(); iconName != "default" {
+		if iconName := app.appIcon.Peek(); iconName != "default" || runtime.GOOS == "windows" {
 			app.applySystemAppIcon(iconName, false)
 		}
 		if initialCLI.LocalPath != "" || initialCLI.MachineID != "" {
